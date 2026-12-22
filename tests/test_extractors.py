@@ -133,3 +133,22 @@ def test_report_warns_about_failures(tmp_path):
     rows, _ = run_eval(load_examples(tmp_path), _BrokenExtractor(), abort_after=0)
     md = to_markdown("broken", aggregate(rows), {}, rows)
     assert "Warning: 2 of 2 extractions failed" in md
+
+
+def test_evals_default_to_haiku_and_the_app_to_opus(monkeypatch):
+    # regression: FOLIO_MODEL left at Haiku made runs saved as "opus" silently use Haiku
+    import importlib
+    import folio.extractors.claude as C
+    from folio.evals.run import EVAL_MODEL, eval_model
+
+    monkeypatch.delenv("FOLIO_MODEL", raising=False)
+    monkeypatch.delenv("FOLIO_EVAL_MODEL", raising=False)
+    assert importlib.reload(C).DEFAULT_MODEL == "claude-opus-5-5"       # production
+    assert eval_model(None) == EVAL_MODEL == "claude-haiku-5-5"          # evals
+    monkeypatch.setenv("FOLIO_MODEL", "claude-sonnet-5-5")
+    assert eval_model(None) == "claude-haiku-5-5"                        # the app setting doesn't leak into evals
+    monkeypatch.setenv("FOLIO_EVAL_MODEL", "claude-sonnet-5-5")
+    assert eval_model(None) == "claude-sonnet-5-5"
+    assert eval_model("claude-opus-5-5") == "claude-opus-5-5"            # --model wins
+    monkeypatch.delenv("FOLIO_MODEL")
+    importlib.reload(C)

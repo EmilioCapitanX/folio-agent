@@ -6,12 +6,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from .. import validate as V
-from ..schema import Snapshot
+from ..numbers import SYMBOLS
+from ..schema import AccountContext, Snapshot
 from .metrics import aggregate, score_example, slice_report
 
 
@@ -21,6 +25,7 @@ class Example:
     image: Path
     truth: Snapshot
     meta: dict
+    context: AccountContext | None = None
 
 
 def load_examples(data_dir: str | Path) -> list[Example]:
@@ -29,6 +34,50 @@ def load_examples(data_dir: str | Path) -> list[Example]:
     for line in open(d / "labels.jsonl", encoding="utf-8"):
         r = json.loads(line)
         out.append(Example(r["id"], d / r["image"], Snapshot.model_validate(r["truth"]), r["meta"]))
+    return out
+
+
+CURRENCIES = ("USD", "EUR", "MXN")
+
+# Evals default to the cheapest model so they can be rerun freely (~$0.04 per 60 screenshots vs ~$1.40 on Opus).
+# Choose another with --model or FOLIO_EVAL_MODEL. FOLIO_MODEL (the app's setting) is deliberately ignored here:
+# a leftover FOLIO_MODEL once made runs saved as "opus" silently use Haiku.
+EVAL_MODEL = "claude-haiku-5-5"
+
+
+def eval_model(cli_model: str | None) -> str:
+    return cli_model or os.environ.get("FOLIO_EVAL_MODEL") or EVAL_MODEL
+
+
+def add_account_context(examples: list[Example], mode: str, wrong_share: float = 0.2) -> list[Example]:
+    """Attach the account currency a user would have set.
+
+    correct: every account is set to its true currency.
+    mixed:   about `wrong_share` of accounts (chosen by id, so reproducible) are set to a WRONG currency. The right
+             answer is then the currency on screen, flagged for review: a model that copies the setting would agree
+             with it, so the validator could not notice, and that is exactly the silent error this mode measures.
+
+    A wrong setting is only chosen where the screen can contradict it. A bare '$' cannot tell USD from MXN, and the
+    extractor is told that a bare '$' means the account's currency, so a wrong USD<->MXN setting there is undetectable
+    by design: those screens get a non-dollar wrong setting (EUR) instead. (The first version swapped USD and MXN on
+    bare-'$' screens and counted the model's spec-following answer as a silent error.)"""
+    if mode == "none":
+        return examples
+    out = []
+    for e in examples:
+        h = int(hashlib.sha256(e.id.encode()).hexdigest(), 16)
+        wrong = mode == "mixed" and (h % 1000) / 1000 < wrong_share
+        truth, meta = e.truth, dict(e.meta, context="wrong" if wrong else "correct")
+        cur = (truth.currency or "").upper()
+        if wrong:
+            if SYMBOLS.get((e.meta.get("locale"), cur), cur) == "$":
+                cur = "EUR"
+            else:
+                others = [c for c in CURRENCIES if c != cur]
+                cur = others[(h // 1000) % len(others)]
+            truth = truth.model_copy(update={"needs_review": True,
+                                             "review_reasons": truth.review_reasons + ["account setting disagrees with screen"]})
+        out.append(Example(e.id, e.image, truth, meta, AccountContext(account_name=truth.account_name, currency=cur)))
     return out
 
 
@@ -41,8 +90,8 @@ def build_extractor(name: str, examples: list[Example], model: str | None, promp
         from ..extractors.noisy import NoisyExtractor
         return NoisyExtractor(truth)
     if name == "claude":
-        from ..extractors.claude import DEFAULT_MODEL, PROMPT_VERSION, ClaudeExtractor
-        return ClaudeExtractor(model=model or DEFAULT_MODEL, prompt_version=prompt or PROMPT_VERSION)
+        from ..extractors.claude import PROMPT_VERSION, ClaudeExtractor
+        return ClaudeExtractor(model=eval_model(model), prompt_version=prompt or PROMPT_VERSION)
     raise SystemExit(f"unknown extractor {name}")
 
 
@@ -60,7 +109,7 @@ def run_eval(examples: list[Example], extractor, validate: bool = False, abort_a
     for e in examples:
         usage = None
         try:
-            res = extractor.extract(e.image)
+            res = extractor.extract(e.image, context=e.context) if e.context else extractor.extract(e.image)
             pred, usage = res.snapshot, {"in": res.input_tokens, "out": res.output_tokens, "lat": res.latency_s}
             err = None
         except Exception as ex:  # a crash is a failure, and failures are routed to review, not hidden
@@ -68,7 +117,7 @@ def run_eval(examples: list[Example], extractor, validate: bool = False, abort_a
         raw = score_example(e.truth, pred, e.meta, usage)
         issues = []
         if validate and pred is not None:
-            pred, issues = V.apply(pred)
+            pred, issues = V.apply(pred, expected_currency=e.context.currency if e.context else None)
             row = score_example(e.truth, pred, e.meta, usage)
         else:
             row = raw
@@ -119,15 +168,20 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--data", default="data/synth")
     ap.add_argument("--extractor", choices=["oracle", "noisy", "claude"], default="oracle")
-    ap.add_argument("--model", default=None)
+    ap.add_argument("--model", default=None,
+                    help=f"claude model; default FOLIO_EVAL_MODEL or {EVAL_MODEL} (the app itself defaults to Opus)")
     ap.add_argument("--prompt", default=None, help="claude prompt version (v1, v2); default FOLIO_PROMPT or v2")
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--account-context", choices=["none", "correct", "mixed"], default="none",
+                    help="send the account's currency with each screenshot; mixed = ~20%% of settings are wrong")
     ap.add_argument("--validate", action="store_true", help="run folio.validate on each prediction before scoring")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
 
-    examples = load_examples(a.data)[: a.limit]
+    examples = add_account_context(load_examples(a.data)[: a.limit], a.account_context)
     extractor = build_extractor(a.extractor, examples, a.model, a.prompt)
+    if a.extractor == "claude":
+        print(f"model: {extractor.model} | prompt: {extractor.prompt_version} | screenshots: {len(examples)}", file=sys.stderr)
     try:
         rows, preds = run_eval(examples, extractor, validate=a.validate)
     except RunAborted as e:
@@ -138,6 +192,8 @@ def main() -> None:
     label = a.extractor
     if a.extractor == "claude":
         label += f" {extractor.model} prompt {extractor.prompt_version}"
+    if a.account_context != "none":
+        label += f" + account context ({a.account_context})"
     md = to_markdown(label + (" + validators" if a.validate else ""), agg, slices, rows)
     if a.out:
         out = Path(a.out)

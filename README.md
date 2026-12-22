@@ -79,7 +79,9 @@ python -m folio.evals.run --data data/synth --extractor claude --limit 5   # che
 python -m folio.evals.run --data data/synth --extractor claude --validate --out reports/claude_v1
 ```
 
-Claude responses are cached by (image, model, prompt version), so re-scoring is free. Bump `PROMPT_VERSION` when you change the prompt.
+**Models:** evals default to Claude Haiku 5.5 (about $0.04 per 60 screenshots) so they can be rerun freely; pick another with `--model claude-opus-5-5` or `FOLIO_EVAL_MODEL`. The app itself defaults to Claude Opus 5.5, the most accurate in the comparison above (`FOLIO_MODEL` overrides it for the app only). Each run prints the model it uses.
+
+Claude responses are cached by (image, model, prompt version, account context), so re-scoring is free. Bump `PROMPT_VERSION` when you change the prompt.
 
 ## Claude baseline: failure analysis
 
@@ -156,6 +158,27 @@ Haiku's three misses were all flagged, but not equally safely:
 Most of Haiku's extra flags (5 of 6) are again the bare-`$` currency question, which passing the account's known currency would remove.
 
 **Reading it:** Sonnet matches Opus here at under half the cost and is faster. Haiku is ~35x cheaper than Opus and kept 0 silent errors, but needs three times as many manual confirmations, and one of its errors was caught by luck rather than by design. With n = 60 these differences are a few screenshots each, so they are directional, not statistically solid. At personal scale (tens of screenshots a month) cost is negligible and accuracy wins: Opus or Sonnet. Haiku would only make sense at high volume, behind stronger checks (e.g. re-reading low-confidence rows with a bigger model).
+
+### Account context: stop asking the model what it can be told
+
+Every model's needless flags were mostly the same question: a bare `$` in a Spanish app, is it MXN? But an account's currency doesn't change, so the app should know it. With `--account-context`, each screenshot is sent with the currency the user set for that account (`AccountContext` in `schema.py`):
+
+- **Extractor:** the setting goes in the user turn next to the image (system prompt unchanged). A bare `$` then means that currency with no flag; an explicit, different currency on screen (`US$`, `€`, a code) is reported as shown and flagged.
+- **Validator:** `currency_vs_account` flags any reading whose currency differs from the setting, which also covers an account's first import, when there is no previous snapshot to compare with.
+- **Eval:** `correct` gives every account its true currency. `mixed` sets ~20% of accounts to a **wrong** currency. That is the dangerous case: a model that copies the setting would agree with it, so no check could fire. A test proves a fake "blind follower" model produces silent errors in this mode.
+
+**Haiku 5.5 with correct account settings** (hard held-out set): exact 95.0% to 96.7%, and **correct-but-flagged answers drop from 14.6% to 2.3%**. Its currency mistakes disappear; what remains are two digit misreads, both on cut-off lists that were flagged anyway.
+
+**Haiku with ~20% wrong settings:** whenever the screen showed an explicit currency (`US$`, `€`), it reported the screen's currency and the mismatch was flagged (6 of 6). The first version of this test also had 2 "silent errors", but both were bare-`$` screens where the wrong setting swapped USD and MXN: the model followed its instructions (a bare `$` means the account's currency) and nothing on the screen could contradict it. That was a flaw in the test, now fixed (wrong settings are only chosen where the screen can contradict them, with a regression test). It also names a real limit of the design: **a wrong USD/MXN setting on an app that shows a bare `$` cannot be detected from the screenshot**, so the setting must be confirmed when the account is created.
+
+**Rerun after that fix: still 2 silent errors, and this time they are real.** On two bare-`$` screens whose setting was wrongly EUR, Haiku reported EUR, although a `$` can never mean euros. The cause is our own context instruction: "a bare or ambiguous symbol (such as `$`) means {the account's currency}", which with a EUR setting literally says "`$` means EUR". Haiku followed it, and no validator could notice because the reading agreed with the setting. This is the failure the `mixed` mode was built to catch. **Open fix:** reword the instruction so the setting only resolves symbols that could mean that currency, and add a deterministic check in code (the extractor reports the symbol exactly as printed; a validator flags a currency the symbol cannot denote, such as `$` read as EUR), so this no longer depends on the model reading the instruction carefully.
+
+Harness check on the hard held-out set: the oracle stays perfect in every mode (no needless flags even with wrong settings); with correct settings, the noisy extractor's swapped currencies are now caught, halving its silent errors (3.3% to 1.7%).
+
+```bash
+python -m folio.evals.run --data data/synth_hard_test --extractor claude --validate --account-context correct --out reports/hard_test_opus_ctx
+python -m folio.evals.run --data data/synth_hard_test --extractor claude --validate --account-context mixed --out reports/hard_test_opus_ctx_mixed
+```
 
 On these clean synthetic screens the validators added nothing on top of the model (0% silent errors before and after); their measured value is on the noisy extractor above. Synthetic screens are easier than real apps, so treat 98% as a ceiling, not a forecast.
 

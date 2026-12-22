@@ -130,7 +130,7 @@ def aggregate(rows: list[dict]) -> dict:
     )
 
 
-HARD_KEYS = ("header", "font", "decoy_totals", "promo", "row_detail", "list_price", "notification", "degraded")
+HARD_KEYS = ("context", "header", "font", "decoy_totals", "promo", "row_detail", "list_price", "notification", "degraded")
 
 
 def slice_report(rows: list[dict], metas: list[dict], keys=("locale", "layout", "theme", "kind", "partial") + HARD_KEYS) -> dict:

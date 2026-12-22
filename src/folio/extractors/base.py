@@ -4,7 +4,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from ..schema import Snapshot
+from typing import Optional
+
+from ..schema import AccountContext, Snapshot
 
 
 @dataclass
@@ -18,4 +20,4 @@ class ExtractionResult:
 class Extractor(Protocol):
     name: str
 
-    def extract(self, image_path: Path) -> ExtractionResult: ...
+    def extract(self, image_path: Path, context: Optional[AccountContext] = None) -> ExtractionResult: ...

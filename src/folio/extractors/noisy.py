@@ -9,7 +9,9 @@ import hashlib
 import random
 from pathlib import Path
 
-from ..schema import Snapshot
+from typing import Optional
+
+from ..schema import AccountContext, Snapshot
 from .base import ExtractionResult
 
 
@@ -20,7 +22,7 @@ class NoisyExtractor:
         self._truth = truth_by_image
         self._seed = seed
 
-    def extract(self, image_path: Path) -> ExtractionResult:
+    def extract(self, image_path: Path, context: Optional[AccountContext] = None) -> ExtractionResult:
         snap = self._truth[str(image_path)].model_copy(deep=True)
         # seed on the file name only: the full path differs across machines and OSes ('\\' vs '/'),
         # which made the README numbers irreproducible

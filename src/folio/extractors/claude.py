@@ -16,10 +16,13 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from ..schema import Snapshot
+from ..schema import AccountContext, Snapshot
 from .base import ExtractionResult
 
-DEFAULT_MODEL = os.environ.get("FOLIO_MODEL", "claude-opus-5-5")
+# Production default: the most accurate model (100% exact, fewest needless flags on the hard held-out set).
+# FOLIO_MODEL overrides it for the app only; evals choose their model separately (evals/run.py).
+PRODUCTION_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = os.environ.get("FOLIO_MODEL", PRODUCTION_MODEL)
 
 PROMPT_V1 = """You extract the state of ONE financial account from ONE phone screenshot.
 
@@ -62,6 +65,19 @@ Rules:
 - Do not do arithmetic to fix numbers. Transcribe what is shown."""
 
 PROMPTS = {"v1": PROMPT_V1, "v2": PROMPT_V2}
+
+# Sent in the user turn next to the image, so the system prompt (and its version) is unchanged.
+CONTEXT_TEMPLATE = """Account settings from the user: this account's currency is {currency}.
+- A bare or ambiguous currency symbol (such as '$') on this screen means {currency}. Do not flag the currency for
+  review just because the symbol is ambiguous.
+- If the screen explicitly shows a different currency (a code such as USD/EUR/MXN, or a symbol such as US$, MX$ or €),
+  report the currency shown on the screen, not the setting, and set needs_review with a reason: the setting may be
+  wrong or the app may have switched currency."""
+
+
+def user_text(context: Optional[AccountContext]) -> str:
+    base = "Extract this account screenshot."
+    return base if context is None else CONTEXT_TEMPLATE.format(currency=context.currency) + "\n\n" + base
 PROMPT_VERSION = os.environ.get("FOLIO_PROMPT", "v2")
 
 
@@ -81,15 +97,16 @@ class ClaudeExtractor:
             client = anthropic.Anthropic()
         self.client = client
 
-    def _cache_path(self, image_bytes: bytes) -> Optional[Path]:
+    def _cache_path(self, image_bytes: bytes, context: Optional[AccountContext] = None) -> Optional[Path]:
         if self.cache_dir is None:
             return None
-        key = hashlib.sha256(image_bytes + self.model.encode() + self.prompt_version.encode()).hexdigest()
+        extra = b"" if context is None else user_text(context).encode()  # no context: same key as before
+        key = hashlib.sha256(image_bytes + self.model.encode() + self.prompt_version.encode() + extra).hexdigest()
         return Path(self.cache_dir) / f"{key}.json"
 
-    def extract(self, image_path: Path) -> ExtractionResult:
+    def extract(self, image_path: Path, context: Optional[AccountContext] = None) -> ExtractionResult:
         data = Path(image_path).read_bytes()
-        cp = self._cache_path(data)
+        cp = self._cache_path(data, context)
         if cp and cp.exists():
             d = json.loads(cp.read_text())
             return ExtractionResult(Snapshot.model_validate(d["snapshot"]), d["in"], d["out"], d["lat"])
@@ -103,7 +120,7 @@ class ClaudeExtractor:
             messages=[{"role": "user", "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png",
                                              "data": base64.b64encode(data).decode()}},
-                {"type": "text", "text": "Extract this account screenshot."},
+                {"type": "text", "text": user_text(context)},
             ]}],
         )
         latency = time.perf_counter() - t0

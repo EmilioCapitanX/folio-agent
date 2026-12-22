@@ -10,6 +10,7 @@ Checks:
   total_exceeded    on a cut-off list, visible rows must not add up to MORE than the total
   currency_missing  / currency_invalid: no ISO 4217-looking code
   currency_changed  currency differs from the previous import of this account ('$' = USD vs MXN)
+  currency_vs_account  currency differs from the currency the user set for the account
   total_jump        total moved more than JUMP_RATIO x vs the previous import (1000x misread, USD/MXN ~17-20x)
   duplicate_row     the same asset appears twice
   duplicate_import  identical to the previous import (same screenshot sent twice?)
@@ -46,7 +47,7 @@ def _total_tol(total: float, rows: int) -> float:
     return max(0.01 * max(rows, 1), TOTAL_REL_TOL * abs(total))
 
 
-def check(snap: Snapshot, previous: Optional[Snapshot] = None) -> list[Issue]:
+def check(snap: Snapshot, previous: Optional[Snapshot] = None, expected_currency: Optional[str] = None) -> list[Issue]:
     issues: list[Issue] = []
     add = lambda code, msg: issues.append(Issue(code, msg))  # noqa: E731
 
@@ -82,6 +83,9 @@ def check(snap: Snapshot, previous: Optional[Snapshot] = None) -> list[Issue]:
     elif not _ISO.match(cur):
         add("currency_invalid", f"{snap.currency!r} is not an ISO 4217 code")
 
+    if expected_currency and cur and cur != expected_currency.upper():
+        add("currency_vs_account", f"read {cur}, but this account is set to {expected_currency.upper()}")
+
     if previous is not None:
         prev_cur = (previous.currency or "").upper()
         if cur and prev_cur and cur != prev_cur:
@@ -99,9 +103,10 @@ def _fingerprint(s: Snapshot) -> tuple:
     return ((s.currency or "").upper(), s.displayed_total, tuple(rows))
 
 
-def apply(snap: Snapshot, previous: Optional[Snapshot] = None) -> tuple[Snapshot, list[Issue]]:
+def apply(snap: Snapshot, previous: Optional[Snapshot] = None,
+          expected_currency: Optional[str] = None) -> tuple[Snapshot, list[Issue]]:
     """Return a copy with needs_review set and reasons appended if any check fails. Numbers are untouched."""
-    issues = check(snap, previous)
+    issues = check(snap, previous, expected_currency)
     out = snap.model_copy(deep=True)
     if issues:
         out.needs_review = True

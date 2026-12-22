@@ -30,6 +30,17 @@ class Snapshot(BaseModel):
     review_reasons: list[str] = Field(default_factory=list)
 
 
+class AccountContext(BaseModel):
+    """What the user has told the app about an account, sent alongside each screenshot of it.
+
+    The currency of an account doesn't change, so asking the model to infer it from every screenshot (where '$' is
+    ambiguous) costs a manual confirmation each time. The setting resolves the ambiguity; an explicit, different
+    currency on screen still wins and is flagged."""
+
+    account_name: Optional[str] = None
+    currency: str = Field(description="ISO 4217 code the user set for this account.")
+
+
 class Transaction(BaseModel):
     """A change reported in text, e.g. 'bought 5 shares of VOO at 480'. Used from the text-update step onward."""
 
