@@ -42,7 +42,7 @@ def test_truth_is_internally_consistent(dataset):
     for r in _rows(dataset):
         t, m = r["truth"], r["meta"]
         for p in t["positions"]:
-            if p["quantity"] is not None:
+            if p["quantity"] is not None and p["price"] is not None:  # list layout shows no price
                 assert p["value"] == pytest.approx(round(p["quantity"] * p["price"], 2), abs=0.01)
         if not m["partial"] and t["displayed_total"] is not None:
             assert t["displayed_total"] == pytest.approx(sum(p["value"] for p in t["positions"]), abs=0.05)
@@ -60,3 +60,64 @@ def test_dataset_covers_the_hard_cases():
     assert {m["layout"] for m in metas} == {"list", "cards", "table"}
     assert {m["theme"] for m in metas} == {"light", "dark"}
     assert any(m["partial"] for m in metas) and any(m["hidden_total"] for m in metas)
+
+
+def test_font_renders_currency_and_separator_glyphs():
+    # regression: on Windows the generator fell back to Pillow's default font, which drew '€', '•', '×'
+    # and '…' as boxes, so screenshots were unreadable while labels still said EUR
+    from PIL import Image, ImageDraw
+    from folio.synth.generate import _font
+
+    def draw(f, ch):
+        im = Image.new("L", (80, 80))
+        ImageDraw.Draw(im).text((5, 5), ch, font=f, fill=255)
+        return im.tobytes()
+
+    for bold in (False, True):
+        f = _font(30, bold)
+        notdef = draw(f, "\U000F0000")  # a private-use code point no font covers
+        for ch in "€•×…$":
+            assert draw(f, ch) != notdef, (ch, bold)
+
+
+def test_list_layout_labels_have_no_unit_price(tmp_path):
+    # regression: the list layout never draws a unit price, but labels expected one, so a model that
+    # correctly answered "not shown" was scored as a silent error
+    import json
+    from folio.synth.generate import generate_dataset
+
+    generate_dataset(tmp_path, n=60, seed=7)
+    rows = [json.loads(l) for l in open(tmp_path / "labels.jsonl", encoding="utf-8")]
+    lists = [r for r in rows if r["meta"]["layout"] == "list"]
+    assert lists
+    assert all(p["price"] is None for r in lists for p in r["truth"]["positions"])
+    others = [r for r in rows if r["meta"]["layout"] != "list" and r["meta"]["kind"] != "bank"]
+    assert any(p["price"] is not None for r in others for p in r["truth"]["positions"])
+
+
+def test_partial_lists_hide_at_least_one_whole_row(tmp_path):
+    # regression: with one extra row, a fully readable last card made a complete screen "partial"
+    import json
+    from folio.synth.generate import generate_dataset
+
+    generate_dataset(tmp_path, n=200, seed=13)
+    rows = [json.loads(l) for l in open(tmp_path / "labels.jsonl", encoding="utf-8")]
+    partial = [r["meta"] for r in rows if r["meta"]["partial"]]
+    assert partial and all(m["n_positions_total"] >= m["capacity"] + 2 for m in partial)
+
+
+def test_mexican_listings_have_peso_level_prices_only_in_mxn(tmp_path):
+    # regression: Mexican stocks were priced at peso levels but labelled USD/EUR
+    import json
+    from folio.synth.generate import generate_dataset
+
+    generate_dataset(tmp_path, n=300, seed=17)
+    seen = 0
+    for l in open(tmp_path / "labels.jsonl", encoding="utf-8"):
+        r = json.loads(l)
+        for p in r["truth"]["positions"]:
+            if p["ticker"] in ("WALMEX", "FEMSAUBD", "GFNORTEO") and p["price"] is not None:
+                seen += 1
+                lo, hi = (30, 250) if r["truth"]["currency"] == "MXN" else (2, 15)
+                assert lo <= p["price"] <= hi, (r["id"], p["ticker"], p["price"], r["truth"]["currency"])
+    assert seen

@@ -130,9 +130,12 @@ def aggregate(rows: list[dict]) -> dict:
     )
 
 
-def slice_report(rows: list[dict], metas: list[dict], keys=("locale", "layout", "theme", "kind", "partial")) -> dict:
+HARD_KEYS = ("header", "font", "decoy_totals", "promo", "row_detail", "list_price", "notification", "degraded")
+
+
+def slice_report(rows: list[dict], metas: list[dict], keys=("locale", "layout", "theme", "kind", "partial") + HARD_KEYS) -> dict:
     out: dict = {}
-    for k in keys:
+    for k in [k for k in keys if metas and all(k in m for m in metas)]:  # hard-mode keys only when present
         groups: dict = defaultdict(list)
         for r, m in zip(rows, metas):
             groups[str(m[k])].append(r)

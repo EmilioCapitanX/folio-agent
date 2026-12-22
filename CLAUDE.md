@@ -9,15 +9,16 @@ It is also the engine for the user's personal multi-account wealth dashboard, an
 Ingests **screenshots** (full snapshot of one account, replaces state on approval) and, later, **short text updates** ("bought 5 VOO at 480", applied as transactions) from bank, broker and crypto apps with no API. Anything low-confidence or failing a check goes to human review. Numbers in answers are computed in code, never by the LLM.
 
 ## Current state
-Done and tested (`pytest -q`, 37 passing):
+Done and tested (`pytest -q`, 54 passing):
 - `schema.py`: Position, Snapshot, Transaction (one display currency per account in v1)
 - `numbers.py`: locale-aware format/parse (en_US, es_MX, es_ES, fr_FR) with strict digit grouping
 - `synth/generate.py`: fictional-app screenshot generator with exact ground truth (list/cards/table, light/dark, en/es/fr, cut-off lists, hidden totals, distractor change %)
+- `synth/generate.py --difficulty hard`: varied designs (header style, 5 fonts filtered by glyph coverage, radius, accent, labels), decoy amounts (P/L, invested, per-row money P/L, promos), notifications, downscaled JPEG. Easy output byte-identical (tested); hard labels don't depend on installed fonts. Hard dev = seed 9 (`data/synth_hard`), hard test = seed 10 (`data/synth_hard_test`). First hard dev run (v2): 96.7% exact, 0% silent; misses were 2 generator bugs (fixed: table overlap guard, all-or-none list prices), 1 model naming slip (masked digits in name), 3 needless '$ = MXN?' flags (design fix: pass known account currency). **Pending:** rerun hard dev after fixes (8 uncached images), then hard test; candidate next step is a model comparison (Sonnet 5.5, Haiku 5.5) on the hard test set.
 - `evals/`: metrics + runner; headline metrics are exact_snapshot and silent_error_rate (wrong AND not flagged)
-- `extractors/`: oracle, noisy (harness self-checks) and claude (vision + forced tool call, disk cache)
-- `validate.py`: row math, total reconciliation, currency, previous-import checks (currency change, total jump, duplicate), duplicate rows, low confidence. Flags only, never edits numbers. `--validate` on the eval runner reports before/after. Noisy: 33.3% -> 5.0% silent errors, 0 false flags on ground truth.
+- `extractors/`: oracle, noisy (harness self-checks) and claude (vision + structured outputs via `messages.parse(output_format=Snapshot)`, disk cache; current models reject forced `tool_choice`)
+- `validate.py`: row math, total reconciliation, currency, previous-import checks (currency change, total jump, duplicate), duplicate rows, low confidence. Flags only, never edits numbers. `--validate` on the eval runner reports before/after. Noisy: 33.3% -> 6.7% silent errors, 0 false flags on ground truth.
 
-**Not done:** the Claude baseline has NOT been run (no API key was available while building). README results for it are "pending". Never fabricate results.
+**Claude baseline:** v1 on pre-fix data: 98.3% exact, 0% silent (README has the failure analysis). Its misses exposed more harness bugs, now fixed: list labels expected an unseen price; Windows font drew '€' as boxes; Mexican stocks priced at peso levels as USD; 'partial' lists whose extra row was fully readable. Prompt v2 (`--prompt v2`, default) written from those failures. Dev set = seed 7 (`data/synth`), held-out test set = seed 8 (`data/synth_test`): report v1 vs v2 on the TEST set. Held-out results: v1 and v2 both 100% exact, 0% silent, 100% review recall; v2 one needless flag. The eval is saturated: next is a harder, more varied set (design styles, distractor money figures, image noise) (no API key was available while building). README results for it are "pending". Never fabricate results.
 
 ## Commands
 ```bash
@@ -30,7 +31,7 @@ python -m folio.evals.run --data data/synth --extractor claude --limit 5   # che
 ```
 
 ## Next steps, in order
-1. Run the Claude baseline (start with `--limit 5`), read failures by slice (locale, layout, partial), iterate the prompt, bump `PROMPT_VERSION`, keep before/after numbers for the README.
+1. Run v1 and v2 on dev and test sets; put the test-set numbers in the README. New prompt = new entry in `PROMPTS` in `extractors/claude.py`, never edit an old one. Then consider harder, more varied designs: at ~98% the eval has little headroom.
 2. ~~Validators~~ done. Possible follow-up: synthetic account history so previous-import checks are measured in the eval, not just unit-tested.
 3. Text-update parser (Transaction) plus snapshot-vs-delta conflict handling: a later screenshot overrides state and shows a diff.
 4. Query tools (allocation, currency exposure, changes over time) computed in code.
@@ -41,5 +42,5 @@ python -m folio.evals.run --data data/synth --extractor claude --limit 5   # che
 - Synthetic data only in the repo. `data/`, `reports/`, `.cache/`, `.env` stay git-ignored.
 - Write the README honestly, including failure analysis and limitations.
 - Add a test for every bug found (the number-grouping and noisy-extractor bugs were both caught by tests; the noisy extractor's path-dependent seeding was fixed with a regression test).
-- Verify the default model string in `extractors/claude.py` (`FOLIO_MODEL` overrides it).
+- Default model is `claude-opus-5-5` in `extractors/claude.py`; `FOLIO_MODEL` overrides it (e.g. compare against `claude-sonnet-5-5`).
 - Known v1 limits: single currency per account; synthetic screens are cleaner than real apps.

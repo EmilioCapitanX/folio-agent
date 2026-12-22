@@ -2,7 +2,7 @@
 
 An agent that turns **phone screenshots and short text updates** from several bank, broker and crypto apps into one portfolio view, and tells you when it isn't sure.
 
-> Status: **foundation.** Schema, synthetic screenshot generator, eval harness and deterministic validators are done and tested. The Claude baseline has not been run yet, so there are no model results below. Later steps: text updates, review flow, serverless endpoint, PWA integration.
+> Status: **foundation.** Schema, synthetic screenshot generator, eval harness and deterministic validators are done and tested. First Claude baseline: 98.3% exact snapshots and 0 silent errors on 60 synthetic screenshots (see failure analysis). Later steps: text updates, review flow, serverless endpoint, PWA integration.
 
 ## The problem
 
@@ -42,8 +42,10 @@ Why not just F1: a deliberately flawed extractor in `extractors/noisy.py` (drops
 |---|---|---|---|---|
 | oracle (ground truth) | 100% | 0% | 100% | harness self-check |
 | noisy (injected faults) | 66.7% | 33.3% | 0% | harness self-check |
-| noisy + validators | 66.7% | 5.0% | 100% | 0% of correct extractions flagged |
-| Claude baseline | pending | pending | pending | `--extractor claude` |
+| noisy + validators | 66.7% | 6.7% | 90.9% | 0% of correct extractions flagged |
+| Claude Opus 5.5 + validators (prompt v1, pre-fix dev data) | 98.3% | 0% | 90.9% | 60 screenshots, ~$1.38, 4.9 s each; see failure analysis |
+| Claude Opus 5.5 + validators, prompt v1, **held-out test set** | 100% | 0% | 100% | 60 unseen screenshots, ~$1.33, 4.7 s each |
+| Claude Opus 5.5 + validators, prompt v2, **held-out test set** | 100% | 0% | 100% | 1 correct answer flagged (2.2%), ~$1.34, 4.4 s each |
 
 ## Validators
 
@@ -59,7 +61,7 @@ The model is asked to flag its own doubts, but a *confident* misread is the fail
 | duplicate rows / identical to previous import | double counting, the same screenshot sent twice |
 | row confidence ≥ 0.8, no negative amounts | low-confidence reads |
 
-On the noisy extractor they cut silent errors from **33.3% to 5.0%** and catch every cut-off list, without flagging any correct extraction (a test asserts they never fire on ground truth). The remaining 5% are all swapped currencies with consistent arithmetic: the only signal is history, which the synthetic set doesn't have, so the previous-import checks are tested on their own instead.
+On the noisy extractor they cut silent errors from **33.3% to 6.7%** and catch 10 of 11 cut-off lists (the miss has a hidden total, so there is nothing to add up), without flagging any correct extraction (a test asserts they never fire on ground truth). What gets through: three swapped currencies with consistent arithmetic (the only signal is history, which the synthetic set doesn't have, so the previous-import checks are unit-tested instead), and one 1000x value misread on a list screen with a hidden total, where the screen shows neither a unit price nor a total to check against.
 
 ```bash
 python -m folio.evals.run --data data/synth --extractor noisy --validate   # report includes a before/after table
@@ -78,6 +80,71 @@ python -m folio.evals.run --data data/synth --extractor claude --validate --out 
 ```
 
 Claude responses are cached by (image, model, prompt version), so re-scoring is free. Bump `PROMPT_VERSION` when you change the prompt.
+
+## Claude baseline: failure analysis
+
+`claude-opus-5-5`, prompt v1, 60 screenshots, with validators. Every miss was read by hand:
+
+| Screenshot | What happened | Whose fault |
+|---|---|---|
+| img_0042 (en_US bank, `$`) | Left currency empty and flagged it ("bank name could indicate MXN") | Model, over-cautious; caught, not silent |
+| img_0036 (cut-off cards) | Read all 6 rows and said "complete"; label said "needs review" | Label: the cut row was fully readable and the rows add up to the total |
+| img_0016, 0022, 0030 | Flagged Mexican stocks priced in EUR/USD as "looks like an MXN price" | Generator: those price ranges are MXN levels used as USD. The model's world knowledge caught a data bug |
+| img_0040 (es_MX bank, `$`) | Guessed MXN correctly, flagged the `$` as ambiguous | Reasonable caution |
+
+Both data bugs are fixed (with regression tests) and prompt v2 answers the two model-side findings. Because v2 was written after reading these 60 failures, it is compared with v1 on a **held-out set** generated with a different seed, so the tuning can't simply memorise the dev set:
+
+```bash
+python -m folio.synth.generate --out data/synth_test --n 60 --seed 8      # held-out test set
+python -m folio.evals.run --data data/synth_test --extractor claude --prompt v1 --validate --out reports/test_v1
+python -m folio.evals.run --data data/synth_test --extractor claude --prompt v2 --validate --out reports/test_v2
+```
+
+### v1 vs v2 on the held-out set: no measurable difference
+
+Both prompts got every one of the 60 unseen screenshots exactly right. v2's only visible effect is one extra flag: it guessed MXN correctly for a bare `$` in a Mexican-Spanish app but asked for confirmation, as its "best guess and flag if unsure" rule allows. v2 uses ~7% more input tokens (longer prompt) and ~8% fewer output tokens.
+
+The honest reading: **the eval is saturated.** Once the harness bugs were fixed, nearly every v1 "failure" on the dev set turned out to be a labelling bug, not a model error, and at 100% the set cannot tell two prompts apart. v2 stays the default because it addresses a model behaviour seen on the dev set (leaving the currency empty), not because it scored better. The next step is a harder, more varied set, so that prompt changes can be measured.
+
+### A harder set (`--difficulty hard`)
+
+To give the eval headroom again, hard mode adds what makes real apps harder to read, with the answer key still exact:
+
+- **Varied design:** total shown in a card, a full-width colour banner or plain centred text; 5 fonts; random corner radius, accent colour and total label ("Net worth", "Patrimonio", ...)
+- **Decoy amounts:** today's P/L in money and "Invested" next to the total; per-row P/L in money right under each value; promo banners with an amount ("Invite a friend and get $20")
+- **Interruptions and quality:** notification pop-ups over the app header; downscaled, JPEG-compressed images (like a screenshot forwarded through a messaging app)
+- **More information:** some list rows also print the unit price ("AAPL · 12 @ $245.10")
+
+Easy mode is unchanged byte for byte (a test checks it), so all results above stay valid. Reports add a breakdown for each hard feature. As before, there is a dev set for reading failures and a held-out set for reporting:
+
+```bash
+python -m folio.synth.generate --out data/synth_hard --n 60 --seed 9 --difficulty hard
+python -m folio.synth.generate --out data/synth_hard_test --n 60 --seed 10 --difficulty hard
+```
+
+Harness check on the hard dev set: oracle 100% with no needless flags; noisy extractor 35.0% silent errors, 6.7% with validators.
+
+**First Claude run on the hard dev set** (Opus 5.5, prompt v2): 96.7% exact, **0% silent errors**, 100% review recall, 8.3% of correct answers flagged. Every miss read by hand:
+
+| Screenshot | What happened | Whose fault |
+|---|---|---|
+| img_0025 | Long values in a wide font covered the price column; Claude left the prices empty and flagged it | Generator: text overlap. Hard rows now shrink amounts to fit and refuse to save a screen whose text still overlaps (tested) |
+| img_0020 | Some rows printed "qty @ price" and others did not on the same screen; Claude flagged the lone number as ambiguous | Generator: real apps format all rows alike. Now all rows or none |
+| img_0005 | Named an account "Gifts •••• 3912", copying the masked account number into the name | Model: harmless (value right, screen flagged), but names must be stable to match accounts across imports |
+| img_0024, 0029, 0036 | Correct MXN for a bare `$` in a Spanish app, flagged "please confirm" | Prompt v2's "best guess and flag if unsure" rule |
+
+The decoy amounts, notifications and compressed images caused no errors at all. The `$` flags point at a design fix rather than a prompt fix: a user's account currency doesn't change, so the app should pass the account's known currency to the extractor (and the validators already flag a change against the previous import) instead of asking the model to infer it from every screenshot.
+
+On these clean synthetic screens the validators added nothing on top of the model (0% silent errors before and after); their measured value is on the noisy extractor above. Synthetic screens are easier than real apps, so treat 98% as a ceiling, not a forecast.
+
+## Bugs the first model run found in the harness
+
+The first 5-image Claude probe scored 60% exact, but both misses were the harness's fault:
+
+- The list layout never draws a unit price, yet labels expected one. Claude correctly returned `null` and was scored as a *silent error*. Labels now match what is on screen.
+- On Windows the generator silently fell back to Pillow's built-in font, which draws `€`, `•`, `×` and `…` as boxes. Claude reported the symbol as unreadable and flagged the screenshot instead of guessing (the behaviour we want), but the label said EUR. A missing font is now an error, and a test checks the glyphs render.
+
+Each has a regression test. Lesson: read the failures before trusting the score.
 
 ## Limitations (v1)
 
