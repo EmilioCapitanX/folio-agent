@@ -33,6 +33,27 @@ SYMBOLS: dict[tuple[str, str], str] = {
 }
 
 
+# Which currencies a printed symbol can stand for. Used by the validators to check the model's currency against the
+# symbol it says it saw, in code: a '$' can be USD or MXN (or another dollar/peso), never EUR.
+_DOLLAR_LIKE = {"USD", "MXN", "CAD", "AUD", "NZD", "SGD", "HKD", "ARS", "CLP", "COP", "UYU", "TWD"}
+SYMBOL_CURRENCIES: dict[str, set[str]] = {
+    "$": _DOLLAR_LIKE, "US$": {"USD"}, "$US": {"USD"}, "USD$": {"USD"}, "MX$": {"MXN"}, "MEX$": {"MXN"},
+    "€": {"EUR"}, "£": {"GBP"}, "¥": {"JPY", "CNY"},
+}
+
+
+def currencies_for_symbol(symbol: str | None) -> set[str] | None:
+    """Currencies a printed symbol or code can mean; None if unknown (then no check is possible)."""
+    if not symbol:
+        return None
+    s = re.sub(r"\s+", "", symbol)
+    if s in SYMBOL_CURRENCIES:
+        return SYMBOL_CURRENCIES[s]
+    if re.fullmatch(r"[A-Z]{3}", s):  # a printed ISO code means exactly that currency
+        return {s}
+    return None
+
+
 def format_number(value: float, decimals: int, locale: str) -> str:
     loc = LOCALES[locale]
     s = f"{abs(value):,.{decimals}f}"

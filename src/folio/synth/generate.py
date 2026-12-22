@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from ..numbers import LOCALES, format_money, format_number
+from ..numbers import LOCALES, SYMBOLS, format_money, format_number
 from ..schema import Position, Snapshot
 
 W, H = 720, 1560
@@ -492,7 +492,8 @@ def generate_one(rng: random.Random, idx: int, out_dir: Path, difficulty: str = 
     if partial and remainder >= 10 and len(specs) > capacity:
         ambiguous = [_key(specs[capacity]["pos"])]  # row cut by the nav bar: extracting it is tolerated, not required
 
-    truth = Snapshot(account_name=brand, currency=currency, displayed_total=None if hide_total else total,
+    truth = Snapshot(account_name=brand, currency=currency, currency_symbol=SYMBOLS.get((locale, currency), currency),
+                     displayed_total=None if hide_total else total,
                      positions=visible, is_partial=partial, needs_review=partial,
                      review_reasons=["list cut off"] if partial else [])
     rel = f"images/img_{idx:04d}.png"

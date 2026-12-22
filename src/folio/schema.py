@@ -23,6 +23,10 @@ class Snapshot(BaseModel):
 
     account_name: Optional[str] = Field(default=None, description="Brand/app/account name shown in the header.")
     currency: Optional[str] = Field(default=None, description="ISO 4217 code of the display currency (EUR, USD, MXN...).")
+    currency_symbol: Optional[str] = Field(
+        default=None,
+        description="The currency symbol or code exactly as printed next to the amounts (e.g. '$', 'US$', '€', 'MXN'); "
+                    "null if none is shown. Copy it, do not interpret it.")
     displayed_total: Optional[float] = Field(default=None, description="Total balance shown on screen; null if hidden/masked.")
     positions: list[Position] = Field(default_factory=list, description="Only rows that are fully visible.")
     is_partial: bool = Field(default=False, description="True if the list is cut off or scrolled so rows are missing.")

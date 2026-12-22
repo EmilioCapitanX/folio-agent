@@ -11,6 +11,8 @@ Checks:
   currency_missing  / currency_invalid: no ISO 4217-looking code
   currency_changed  currency differs from the previous import of this account ('$' = USD vs MXN)
   currency_vs_account  currency differs from the currency the user set for the account
+  currency_vs_symbol   the printed symbol cannot denote the currency read ('$' read as EUR): catches a model that
+                       copies a wrong account setting, or misreads the symbol, without trusting it to notice
   total_jump        total moved more than JUMP_RATIO x vs the previous import (1000x misread, USD/MXN ~17-20x)
   duplicate_row     the same asset appears twice
   duplicate_import  identical to the previous import (same screenshot sent twice?)
@@ -23,6 +25,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+from .numbers import currencies_for_symbol
 from .schema import Position, Snapshot
 
 MIN_CONFIDENCE = 0.8
@@ -82,6 +85,10 @@ def check(snap: Snapshot, previous: Optional[Snapshot] = None, expected_currency
         add("currency_missing", "no currency read")
     elif not _ISO.match(cur):
         add("currency_invalid", f"{snap.currency!r} is not an ISO 4217 code")
+
+    allowed = currencies_for_symbol(snap.currency_symbol)
+    if cur and allowed is not None and cur not in allowed:
+        add("currency_vs_symbol", f"{snap.currency_symbol!r} on screen cannot mean {cur}")
 
     if expected_currency and cur and cur != expected_currency.upper():
         add("currency_vs_account", f"read {cur}, but this account is set to {expected_currency.upper()}")

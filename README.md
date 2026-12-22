@@ -171,7 +171,24 @@ Every model's needless flags were mostly the same question: a bare `$` in a Span
 
 **Haiku with ~20% wrong settings:** whenever the screen showed an explicit currency (`US$`, `€`), it reported the screen's currency and the mismatch was flagged (6 of 6). The first version of this test also had 2 "silent errors", but both were bare-`$` screens where the wrong setting swapped USD and MXN: the model followed its instructions (a bare `$` means the account's currency) and nothing on the screen could contradict it. That was a flaw in the test, now fixed (wrong settings are only chosen where the screen can contradict them, with a regression test). It also names a real limit of the design: **a wrong USD/MXN setting on an app that shows a bare `$` cannot be detected from the screenshot**, so the setting must be confirmed when the account is created.
 
-**Rerun after that fix: still 2 silent errors, and this time they are real.** On two bare-`$` screens whose setting was wrongly EUR, Haiku reported EUR, although a `$` can never mean euros. The cause is our own context instruction: "a bare or ambiguous symbol (such as `$`) means {the account's currency}", which with a EUR setting literally says "`$` means EUR". Haiku followed it, and no validator could notice because the reading agreed with the setting. This is the failure the `mixed` mode was built to catch. **Open fix:** reword the instruction so the setting only resolves symbols that could mean that currency, and add a deterministic check in code (the extractor reports the symbol exactly as printed; a validator flags a currency the symbol cannot denote, such as `$` read as EUR), so this no longer depends on the model reading the instruction carefully.
+**Rerun after that fix: still 2 silent errors, and this time they are real.** On two bare-`$` screens whose setting was wrongly EUR, Haiku reported EUR, although a `$` can never mean euros. The cause is our own context instruction: "a bare or ambiguous symbol (such as `$`) means {the account's currency}", which with a EUR setting literally says "`$` means EUR". Haiku followed it, and no validator could notice because the reading agreed with the setting. This is the failure the `mixed` mode was built to catch. **Fixed in two layers:**
+
+1. **Wording:** the setting now only decides between the currencies a printed symbol could mean (`$` can be USD or MXN, never EUR), and a symbol that cannot mean the setting is reported as shown and flagged.
+2. **A check in code:** the extractor also returns `currency_symbol` exactly as printed, and the `currency_vs_symbol` validator flags any currency the symbol cannot denote (`$` read as EUR, `US$` read as MXN). This no longer depends on the model reading the instruction carefully. A test shows a model that copies the setting but reports the symbol honestly is now caught, while one that hides the symbol still produces silent errors, so the test can still see the failure.
+
+Adding the field changed the output schema, so the cache key now includes a schema version and older cached answers are not reused.
+
+**Haiku after the fix** (hard held-out set):
+
+| Haiku 5.5 | No settings | Correct settings | ~20% wrong settings |
+|---|---|---|---|
+| Exact | 95.0% | 98.3% | 98.3% |
+| Silent errors | 0% | 0% | **0%** (was 3.3% before the fix) |
+| Cut-off lists flagged | 100% | 100% | 100% |
+| Correct but flagged | 14.6% | 4.7% | 5.6% |
+| Wrong settings caught | n/a | n/a | **8 of 8** (was 6 of 8) |
+
+The two bare-`$` screens set to EUR are now read as USD and MXN and flagged; the symbol check never had to fire, so it stands as a backstop. None of the remaining flags concern currency (a bank overview with no single account name, a 4-decimal price), and the only miss is a digit misread on a cut-off list, flagged anyway.
 
 Harness check on the hard held-out set: the oracle stays perfect in every mode (no needless flags even with wrong settings); with correct settings, the noisy extractor's swapped currencies are now caught, halving its silent errors (3.3% to 1.7%).
 

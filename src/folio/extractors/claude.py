@@ -66,13 +66,22 @@ Rules:
 
 PROMPTS = {"v1": PROMPT_V1, "v2": PROMPT_V2}
 
+# Bump when Snapshot's fields change: the output schema is part of the request, so older cached answers (which
+# lack newer fields such as currency_symbol) must not be reused.
+SCHEMA_VERSION = "2"
+
 # Sent in the user turn next to the image, so the system prompt (and its version) is unchanged.
+# The first version said "a bare symbol such as '$' means {currency}", which with a EUR setting literally says
+# "'$' means EUR"; Haiku followed it and copied wrong settings silently. The setting now only resolves symbols
+# that can mean it, and the validators check symbol vs currency in code as well.
 CONTEXT_TEMPLATE = """Account settings from the user: this account's currency is {currency}.
-- A bare or ambiguous currency symbol (such as '$') on this screen means {currency}. Do not flag the currency for
-  review just because the symbol is ambiguous.
-- If the screen explicitly shows a different currency (a code such as USD/EUR/MXN, or a symbol such as US$, MX$ or €),
-  report the currency shown on the screen, not the setting, and set needs_review with a reason: the setting may be
-  wrong or the app may have switched currency."""
+- Use this setting only to decide between the currencies a symbol on screen could mean. For example, '$' can mean
+  USD or MXN (never EUR), 'US$' only USD, 'MX$' only MXN, '€' only EUR.
+- If the printed symbol or code could mean {currency}, report {currency} and do not flag the currency just because
+  the symbol is ambiguous.
+- If the printed symbol or code cannot mean {currency}, report the currency the screen shows, not the setting, and
+  set needs_review with a reason: the setting may be wrong or the app may have switched currency.
+- Report currency_symbol exactly as printed."""
 
 
 def user_text(context: Optional[AccountContext]) -> str:
@@ -100,8 +109,9 @@ class ClaudeExtractor:
     def _cache_path(self, image_bytes: bytes, context: Optional[AccountContext] = None) -> Optional[Path]:
         if self.cache_dir is None:
             return None
-        extra = b"" if context is None else user_text(context).encode()  # no context: same key as before
-        key = hashlib.sha256(image_bytes + self.model.encode() + self.prompt_version.encode() + extra).hexdigest()
+        extra = b"" if context is None else user_text(context).encode()
+        schema = b"" if SCHEMA_VERSION == "1" else f"schema{SCHEMA_VERSION}".encode()
+        key = hashlib.sha256(image_bytes + self.model.encode() + self.prompt_version.encode() + extra + schema).hexdigest()
         return Path(self.cache_dir) / f"{key}.json"
 
     def extract(self, image_path: Path, context: Optional[AccountContext] = None) -> ExtractionResult:
