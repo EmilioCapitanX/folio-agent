@@ -133,7 +133,29 @@ Harness check on the hard dev set: oracle 100% with no needless flags; noisy ext
 | img_0005 | Named an account "Gifts •••• 3912", copying the masked account number into the name | Model: harmless (value right, screen flagged), but names must be stable to match accounts across imports |
 | img_0024, 0029, 0036 | Correct MXN for a bare `$` in a Spanish app, flagged "please confirm" | Prompt v2's "best guess and flag if unsure" rule |
 
+After fixing the two generator bugs and rerunning: **98.3% exact, 0% silent errors, 100% review recall, 6.1% of correct answers flagged.** img_0020 and img_0025 are now exactly right; the only miss left is the naming slip (img_0005), and the only needless flags are the three `$` cases.
+
 The decoy amounts, notifications and compressed images caused no errors at all. The `$` flags point at a design fix rather than a prompt fix: a user's account currency doesn't change, so the app should pass the account's known currency to the extractor (and the validators already flag a change against the previous import) instead of asking the model to infer it from every screenshot.
+
+### Which model? Opus vs Sonnet vs Haiku on the hard held-out set
+
+Same prompt (v2), same 60 unseen hard screenshots, with validators. Cost at list prices ($/1M input/output tokens: Opus 5.5 $4/$20, Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50):
+
+| Model | Exact | Silent errors | Cut-off lists flagged | Correct but flagged | Latency | Cost per 1,000 screenshots |
+|---|---|---|---|---|---|---|
+| Opus 5.5 | 100% | 0% | 100% | 2.3% | 5.1 s | $22.73 |
+| Sonnet 5.5 | 100% | 0% | 100% | 4.7% | 3.3 s | $10.30 |
+| Haiku 5.5 | 95.0% | 0% | 100% | 14.6% | 3.4 s | **$0.64** |
+
+Haiku's three misses were all flagged, but not equally safely:
+
+- **img_0051**: read the Spanish quantity `3.455,11` as 3.45511, the 1000x separator misread this project is about. The quantity x price validator caught it (and Haiku also flagged doubt).
+- **img_0004**: chose USD for a bare `$` in a Mexican-Spanish app, against the prompt's rule; flagged.
+- **img_0033**: misread a value by 26 cents (189,996.70 as 189,996.44). Flagged only because the list was cut off: the list layout shows no unit price and a cut-off list can't be checked against the total, so **no validator could have caught it**. On a complete screen this would likely have been a silent error.
+
+Most of Haiku's extra flags (5 of 6) are again the bare-`$` currency question, which passing the account's known currency would remove.
+
+**Reading it:** Sonnet matches Opus here at under half the cost and is faster. Haiku is ~35x cheaper than Opus and kept 0 silent errors, but needs three times as many manual confirmations, and one of its errors was caught by luck rather than by design. With n = 60 these differences are a few screenshots each, so they are directional, not statistically solid. At personal scale (tens of screenshots a month) cost is negligible and accuracy wins: Opus or Sonnet. Haiku would only make sense at high volume, behind stronger checks (e.g. re-reading low-confidence rows with a bigger model).
 
 On these clean synthetic screens the validators added nothing on top of the model (0% silent errors before and after); their measured value is on the noisy extractor above. Synthetic screens are easier than real apps, so treat 98% as a ceiling, not a forecast.
 
