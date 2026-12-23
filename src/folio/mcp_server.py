@@ -49,8 +49,8 @@ def _explained(fn):
 
 # Tools return one object, never a bare list: MCP sends a list as one content block per item, and an empty
 # list as no content at all, so 'no accounts yet' would reach the model as an empty result.
-def build_server(folio: Folio) -> MCPServer:
-    mcp = MCPServer("folio", instructions=INSTRUCTIONS)
+def build_server(folio: Folio, extra_instructions: str = "") -> MCPServer:
+    mcp = MCPServer("folio", instructions=INSTRUCTIONS + extra_instructions)
     tool = lambda annotations: lambda fn: mcp.tool(annotations=annotations)(_explained(fn))  # noqa: E731
 
     @tool(READ)
@@ -122,13 +122,22 @@ def build_server(folio: Folio) -> MCPServer:
 
 
 def main() -> None:
+    auto = os.environ.get("FOLIO_AUTO_APPROVE", "").strip().lower()
+    if auto not in ("", "off", "clean"):
+        raise SystemExit(f"FOLIO_AUTO_APPROVE must be 'clean' or 'off', not {auto!r}")
+    if os.environ.get("FOLIO_DEMO", "").strip().lower() in ("1", "true", "yes"):
+        # fictional accounts and scripted readings in their own folder: never mixed with real data, no API key
+        from . import demo
+        home = demo.demo_home()
+        demo.setup(home)
+        folio = Folio(Store(home / "folio.db"), demo.DemoExtractor(home), home / "inbox",
+                      auto_approve_clean=auto == "clean")
+        build_server(folio, demo.INSTRUCTIONS).run()
+        return
     from .extractors.claude import ClaudeExtractor
 
     home = folio_home()
     inbox = Path(os.environ.get("FOLIO_INBOX") or home / "inbox")
-    auto = os.environ.get("FOLIO_AUTO_APPROVE", "").strip().lower()
-    if auto not in ("", "off", "clean"):
-        raise SystemExit(f"FOLIO_AUTO_APPROVE must be 'clean' or 'off', not {auto!r}")
     folio = Folio(Store(home / "folio.db"), lambda: ClaudeExtractor(cache_dir=home / "cache"), inbox,
                   auto_approve_clean=auto == "clean")
     build_server(folio).run()

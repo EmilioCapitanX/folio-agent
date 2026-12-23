@@ -117,6 +117,11 @@ def _build_specs(rng: random.Random, kind: str, n: int, currency: str, locale: s
                 pos=Position(name=nm, ticker=tk, quantity=float(qty), price=price, value=round(qty * price, 2)),
                 qty_dec=qty_dec, price_dec=price_dec, last4=0,
             ))
+    return dress_specs(specs, rng, currency, locale)
+
+
+def dress_specs(specs: list[dict], rng: random.Random, currency: str, locale: str) -> list[dict]:
+    """Add the display strings each row needs: value, quantity, price and a distractor change %."""
     for s in specs:
         p: Position = s["pos"]
         change = round(rng.uniform(-4.5, 4.5), 2)  # distractor: must NOT be extracted as a value
@@ -300,7 +305,7 @@ def _degrade(img: Image.Image, factor: float, quality: int) -> Image.Image:
 # ----------------------------------------------------------------------------- rendering
 
 def _render(specs, *, kind, layout, theme, locale, currency, brand, color, total_str, total_change,
-            style: dict | None = None, first: int | None = None) -> Image.Image:
+            style: dict | None = None, first: int | None = None, scrolled: bool = False) -> Image.Image:
     st = style or {}
     th, tx = THEMES[theme], I18N[locale[:2]]
     img = Image.new("RGB", (W, H), th["bg"])
@@ -317,44 +322,45 @@ def _render(specs, *, kind, layout, theme, locale, currency, brand, color, total
     d.text((64, 92), brand[0], font=F(30, True), fill="#FFFFFF", anchor="mm")
     d.text((108, 92), brand, font=F(32, True), fill=th["text"], anchor="lm")
 
-    # total area: card (easy), full-width colour banner, or plain centred text
-    up = total_change >= 0
-    label_fill, total_fill, x, anchor = th["muted"], th["text"], 52, "lm"
-    if header == "card":
-        d.rounded_rectangle((24, 160, W - 24, 440), radius=radius, fill=th["card"])
-    elif header == "banner":
-        d.rectangle((0, 150, W, 450), fill=st["accent"])
-        label_fill, total_fill = "#E5E7EB", "#FFFFFF"
-    else:
-        x, anchor = W // 2, "mm"
-    d.text((x, 200), st.get("total_label", tx["total"]), font=F(26), fill=label_fill, anchor=anchor)
-    d.text((x, 276), total_str, font=F(60, True), fill=total_fill, anchor=anchor)
-    change = ("▲ " if up else "▼ ") + ("+" if up else "") + format_number(total_change, 2, locale) + " %"
-    chg_fill = th["up" if up else "down"] if header != "banner" else "#FFFFFF"
-    if not st:
-        d.text((x, 360), change, font=F(26, True), fill=chg_fill, anchor=anchor)
-    else:
-        text = ("+" if up else "") + format_number(total_change, 2, locale) + " %"
-        if st.get("secondary"):
-            # decoys next to the total: today's P/L in money and the amount invested. Neither is the balance.
-            text = (_signed_money(st["pnl_total"], currency, locale)
-                    + f" ({'+' if up else ''}{format_number(total_change, 2, locale)} %) " + HARD_TEXT[locale[:2]]["today"])
-            d.text((x, 408), f"{HARD_TEXT[locale[:2]]['invested']} {format_money(st['invested'], currency, locale)}",
-                   font=F(24), fill=label_fill, anchor=anchor)
-        # arrow drawn as a triangle (app icons are shapes, and several fonts lack the glyph)
-        width = 30 + d.textlength(text, font=F(26, True))
-        x0 = x if anchor == "lm" else x - width / 2
-        tri = [(x0, 370), (x0 + 20, 370), (x0 + 10, 352)] if up else [(x0, 352), (x0 + 20, 352), (x0 + 10, 370)]
-        d.polygon(tri, fill=chg_fill)
-        d.text((x0 + 30, 360), text, font=F(26, True), fill=chg_fill, anchor="lm")
+    if not scrolled:  # a screen scrolled down past the header shows only rows
+        # total area: card (easy), full-width colour banner, or plain centred text
+        up = total_change >= 0
+        label_fill, total_fill, x, anchor = th["muted"], th["text"], 52, "lm"
+        if header == "card":
+            d.rounded_rectangle((24, 160, W - 24, 440), radius=radius, fill=th["card"])
+        elif header == "banner":
+            d.rectangle((0, 150, W, 450), fill=st["accent"])
+            label_fill, total_fill = "#E5E7EB", "#FFFFFF"
+        else:
+            x, anchor = W // 2, "mm"
+        d.text((x, 200), st.get("total_label", tx["total"]), font=F(26), fill=label_fill, anchor=anchor)
+        d.text((x, 276), total_str, font=F(60, True), fill=total_fill, anchor=anchor)
+        change = ("▲ " if up else "▼ ") + ("+" if up else "") + format_number(total_change, 2, locale) + " %"
+        chg_fill = th["up" if up else "down"] if header != "banner" else "#FFFFFF"
+        if not st:
+            d.text((x, 360), change, font=F(26, True), fill=chg_fill, anchor=anchor)
+        else:
+            text = ("+" if up else "") + format_number(total_change, 2, locale) + " %"
+            if st.get("secondary"):
+                # decoys next to the total: today's P/L in money and the amount invested. Neither is the balance.
+                text = (_signed_money(st["pnl_total"], currency, locale)
+                        + f" ({'+' if up else ''}{format_number(total_change, 2, locale)} %) " + HARD_TEXT[locale[:2]]["today"])
+                d.text((x, 408), f"{HARD_TEXT[locale[:2]]['invested']} {format_money(st['invested'], currency, locale)}",
+                       font=F(24), fill=label_fill, anchor=anchor)
+            # arrow drawn as a triangle (app icons are shapes, and several fonts lack the glyph)
+            width = 30 + d.textlength(text, font=F(26, True))
+            x0 = x if anchor == "lm" else x - width / 2
+            tri = [(x0, 370), (x0 + 20, 370), (x0 + 10, 352)] if up else [(x0, 352), (x0 + 20, 352), (x0 + 10, 370)]
+            d.polygon(tri, fill=chg_fill)
+            d.text((x0 + 30, 360), text, font=F(26, True), fill=chg_fill, anchor="lm")
 
-    holdings_y = 500
-    if st.get("promo"):
-        d.rounded_rectangle((24, 466, W - 24, 466 + PROMO_H - 22), radius=min(radius, 24), fill=st["accent"])
-        d.text((52, 466 + (PROMO_H - 22) // 2), _fit(d, st["promo"], F(26, True), W - 110), font=F(26, True),
-               fill="#FFFFFF", anchor="lm")
-        holdings_y += PROMO_H
-    d.text((36, holdings_y), tx["holdings"], font=F(32, True), fill=th["text"], anchor="lm")
+        holdings_y = 500
+        if st.get("promo"):
+            d.rounded_rectangle((24, 466, W - 24, 466 + PROMO_H - 22), radius=min(radius, 24), fill=st["accent"])
+            d.text((52, 466 + (PROMO_H - 22) // 2), _fit(d, st["promo"], F(26, True), W - 110), font=F(26, True),
+                   fill="#FFFFFF", anchor="lm")
+            holdings_y += PROMO_H
+        d.text((36, holdings_y), tx["holdings"], font=F(32, True), fill=th["text"], anchor="lm")
 
     first = FIRST_ROW[layout] if first is None else first
     rh = ROW_H[layout]

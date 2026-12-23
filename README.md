@@ -11,6 +11,23 @@ I hold money in five apps across Spain and Mexico, several with no API. Screensh
   <br><sub>Fictional apps from the synthetic generator. Right: the hard set, with decoy amounts next to the real ones (today's P/L, "Invested", a promo amount, per-row P/L in money).</sub>
 </p>
 
+## Try the agent (5 minutes, no API key)
+
+Demo mode runs the full agent in Claude Code on fictional accounts. The screenshots are drawn on your machine, and each comes with a scripted reading, so no image is sent to Claude and you need no API key. Everything else is real: the checks, the merging of scrolled screenshots, approvals and totals.
+
+```bash
+git clone https://github.com/EmilioCapitanX/folio-agent && cd folio-agent
+pip install -e ".[mcp]"
+claude mcp add folio-demo --env FOLIO_DEMO=1 -- python -m folio.mcp_server
+claude
+```
+
+1. **Round 1.** Ask: *"Import the screenshots in my folio inbox and show me my portfolio."* Claude imports three accounts, including one list scrolled over two screenshots, and asks before saving each one.
+2. **Round 2.** Run `python -m folio.demo next`, then ask: *"Import the new screenshots."* One reading has a dropped digit, and one screenshot is from another bank, filed under the wrong account. Watch the checks flag both and Claude ask you instead of saving them.
+3. **Start over** with `python -m folio.demo reset`. The demo keeps its data in `~/.folio-demo`, apart from real data.
+
+Demo mode skips the one step the evals measure: reading the image. For that, see the results below, or connect the real server (in [Use it with Claude](#use-it-with-claude-mcp)) with an API key.
+
 ## Results at a glance
 
 On 60 unseen screenshots from the hard synthetic set (varied designs, decoy amounts, notifications, compressed images), with deterministic validators:
@@ -54,7 +71,7 @@ On 60 unseen screenshots from the hard synthetic set (varied designs, decoy amou
 - **`extractors/oracle.py`, `noisy.py`**: a perfect and a deliberately broken extractor, which check that the harness itself scores correctly.
 - **`mcp_server.py`, `app.py`, `store.py`, `portfolio.py`**: the agent side. Claude calls the tools; a local SQLite store keeps accounts and imports; totals, changes and allocation are computed in `portfolio.py`.
 
-**Method:** separate dev sets (for reading failures) and held-out sets (for reporting), generated with different seeds, so prompt changes can't simply be tuned to the test. 108 tests; CI runs them plus a no-API smoke eval on every push.
+**Method:** separate dev sets (for reading failures) and held-out sets (for reporting), generated with different seeds, so prompt changes can't simply be tuned to the test. 110 tests; CI runs them plus a no-API smoke eval on every push.
 
 ## Run it
 

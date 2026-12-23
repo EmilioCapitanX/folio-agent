@@ -460,3 +460,50 @@ def test_an_auto_approval_replaced_by_a_later_import_cannot_be_undone(tmp_path):
     f.import_screenshot("Northwind", image(tmp_path / "3.png", "green"))
     with pytest.raises(FolioError, match="later import replaced it"):
         f.reject_import(r2["import_id"])
+
+
+# demo mode: fictional screenshots with scripted readings, no API key
+
+def test_demo_round_one_and_two_tell_the_story(tmp_path):
+    from folio import demo
+    home = tmp_path / "demo"
+    assert demo.setup(home) and not demo.setup(home)
+    f = Folio(Store(home / "folio.db"), demo.DemoExtractor(home), home / "inbox", auto_approve_clean=True)
+    shots = {Path(x).name: x for x in f.list_screenshots()}
+    assert sorted(shots) == ["aurora.png", "northwind_1_top.png", "northwind_2_bottom.png", "quetzal.png"]
+    r = f.import_screenshot("Northwind Invest", [shots["northwind_1_top.png"], shots["northwind_2_bottom.png"]])
+    assert r["status"] == "pending" and len(r["positions"]) == 11 and r["completeness"].startswith("verified")
+    f.approve_import(r["import_id"])
+    for acc, name in (("Quetzal Wallet", "quetzal.png"), ("Banco Aurora", "aurora.png")):
+        r = f.import_screenshot(acc, [shots[name]])
+        assert not r["review_reasons"] and r["completeness"].startswith("verified")
+        f.approve_import(r["import_id"])
+
+    demo.write_round(home, 2)
+    shots = {Path(x).name: x for x in f.list_screenshots()}
+    r = f.import_screenshot("Northwind Invest", [shots["northwind_update_1_top.png"],
+                                                 shots["northwind_update_2_bottom.png"]])
+    assert r["auto_approved"]                                                  # clean update
+    r = f.import_screenshot("Quetzal Wallet", [shots["quetzal_update.png"]])   # scripted dropped digit
+    assert {x.split(":")[0] for x in r["review_reasons"]} >= {"row_math", "total_mismatch"}
+    r = f.import_screenshot("Banco Aurora", [shots["aurora_update.png"]])      # another bank's app
+    assert {x.split(":")[0] for x in r["review_reasons"]} >= {"currency_vs_account", "account_changed",
+                                                              "holdings_replaced"}
+
+
+def test_demo_reads_only_its_own_screenshots_and_resets_only_its_folder(tmp_path):
+    from folio import demo
+    home = tmp_path / "demo"
+    demo.setup(home)
+    with pytest.raises(ValueError, match="only reads the demo screenshots"):
+        demo.DemoExtractor(home).extract(Path(image(tmp_path / "mine.png")))
+    other = tmp_path / "real"
+    other.mkdir()
+    (other / "folio.db").write_text("x")
+    with pytest.raises(SystemExit):
+        demo.setup(other)                    # never writes demo data into a folder that holds something else
+    with pytest.raises(SystemExit):
+        demo.reset(other)                    # never deletes a folder without the demo marker
+    assert (other / "folio.db").exists()
+    demo.reset(home)
+    assert not home.exists()
