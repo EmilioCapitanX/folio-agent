@@ -43,6 +43,9 @@ class AccountContext(BaseModel):
 
     account_name: Optional[str] = None
     currency: str = Field(description="ISO 4217 code the user set for this account.")
+    part: Optional[int] = Field(default=None, description="With parts: this is screenshot `part` of `parts` of one "
+                                "scrolled list, merged in code afterwards (merge.py).")
+    parts: Optional[int] = None
 
 
 class Transaction(BaseModel):

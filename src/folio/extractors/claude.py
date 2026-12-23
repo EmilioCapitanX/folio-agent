@@ -84,10 +84,35 @@ CONTEXT_TEMPLATE = """Account settings from the user: this account's currency is
 - Report currency_symbol exactly as printed."""
 
 
+SCROLL_TEMPLATE = """This is screenshot {part} of {parts} of the same account's list, taken while scrolling; the app
+merges them in code and checks the result against the total. Rows cut off at the top or bottom edge are expected:
+leave them out as usual, and do not set needs_review just because the list continues above or below this screen.
+Rows above this screen are covered by the earlier screenshots, so set is_partial only if the list continues BELOW
+this screen. Set needs_review only for doubts about the rows you report, the total or the currency."""
+
+
 def user_text(context: Optional[AccountContext]) -> str:
     base = "Extract this account screenshot."
-    return base if context is None else CONTEXT_TEMPLATE.format(currency=context.currency) + "\n\n" + base
+    if context is None:
+        return base
+    text = CONTEXT_TEMPLATE.format(currency=context.currency)
+    if context.parts and context.parts > 1:  # single screenshots keep the exact text (and cache keys) evals used
+        text += "\n\n" + SCROLL_TEMPLATE.format(part=context.part, parts=context.parts)
+    return text + "\n\n" + base
 PROMPT_VERSION = os.environ.get("FOLIO_PROMPT", "v2")
+
+
+def media_type(data: bytes) -> str:
+    """Image type from the file's first bytes: phone screenshots are often JPEG, and the API rejects a wrong label."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    raise ValueError("not a PNG, JPEG, WebP or GIF image")
 
 
 class ClaudeExtractor:
@@ -128,7 +153,7 @@ class ClaudeExtractor:
             system=PROMPTS[self.prompt_version],
             output_format=Snapshot,
             messages=[{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                {"type": "image", "source": {"type": "base64", "media_type": media_type(data),
                                              "data": base64.b64encode(data).decode()}},
                 {"type": "text", "text": user_text(context)},
             ]}],
