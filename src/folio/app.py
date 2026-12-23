@@ -20,6 +20,20 @@ from .store import Import, Store
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 MAX_SCREENSHOTS_PER_IMPORT = 8
+AUTO_APPROVED = "auto-approved: no review reasons, rows add up to the total on screen, checked against the last import"
+
+
+def clean_reason(snap, prev) -> Optional[str]:
+    """Why an import can't be approved without the user, or None if it is clean: nothing flagged, the rows add up to
+    the total on screen (so no holding is missing), and a previous approved import to compare against (so the
+    account, holdings and total-jump checks ran)."""
+    if prev is None:
+        return "first import for this account: nothing to compare against"
+    if snap.needs_review or snap.review_reasons:
+        return "flagged"
+    if not completeness(snap).startswith("verified"):
+        return "no total on screen that the rows add up to"
+    return None
 
 
 class FolioError(ValueError):
@@ -39,8 +53,10 @@ def _import_view(imp: Import, account: str) -> dict:
 
 class Folio:
     def __init__(self, store: Store, extractor: Callable[[], Extractor] | Extractor,
-                 inbox: Optional[Path] = None):
+                 inbox: Optional[Path] = None, auto_approve_clean: bool = False):
+        """auto_approve_clean: set by the user (FOLIO_AUTO_APPROVE=clean), never by the model."""
         self.store = store
+        self.auto_approve_clean = auto_approve_clean
         self._extractor = extractor
         self.inbox = inbox
 
@@ -134,7 +150,13 @@ class Folio:
             snap.needs_review = True
             snap.review_reasons.append("duplicate_image: a screenshot in this import was already imported for this account")
         imp = self.store.add_import(acc.id, snap, ",".join(shas))
+        if self.auto_approve_clean and clean_reason(snap, prev) is None:
+            self.store.set_status(imp.id, "approved", AUTO_APPROVED)
+            imp = self.store.get_import(imp.id)
         view = _import_view(imp, acc.name)
+        view["auto_approved"] = imp.status == "approved"
+        if view["auto_approved"]:
+            view["undo"] = f"reject_import({imp.id}) restores the previous approved state"
         view["screenshots"] = len(images)
         view["changes_since_last_approved"] = diff(prev.snapshot if prev else None, snap)
         return view
@@ -168,7 +190,14 @@ class Folio:
                 "completeness": completeness(snap)}
 
     def reject_import(self, import_id: int, reason: str = "") -> dict:
-        self._pending(import_id)
+        imp = self.store.get_import(import_id)
+        if imp is not None and imp.status == "approved" and imp.note == AUTO_APPROVED:
+            # undo of an auto-approval, only while it is still the account's current state
+            if self.store.latest_approved(imp.account_id).id != import_id:
+                raise FolioError(f"import {import_id} was auto-approved but a later import replaced it; "
+                                 "reject or re-import that one instead")
+        else:
+            self._pending(import_id)
         self.store.set_status(import_id, "rejected", reason or None)
         return {"import_id": import_id, "status": "rejected"}
 

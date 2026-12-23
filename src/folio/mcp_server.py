@@ -26,7 +26,9 @@ from .store import Store, folio_home
 INSTRUCTIONS = """Keeps the user's multi-account portfolio up to date from screenshots of bank, broker and crypto apps.
 Workflow: list_accounts (add_account if the app is new, asking the user for the account's currency) ->
 import_screenshot (all screenshots of one account's scrolled list in ONE call) -> show the user the totals, the changes, any review_reasons and, if completeness is 'unverified', ask whether every holding is listed -> approve_import only after the
-user says yes -> reject_import otherwise. Never approve a flagged import on your own judgment, and never correct or
+user says yes -> reject_import otherwise. If import_screenshot returns auto_approved=true, the user has turned on
+auto-approval of clean imports: it is already saved, so tell them so with the total and the changes, and that
+reject_import undoes it. Never approve a flagged import on your own judgment, and never correct or
 compute amounts yourself: quote the numbers the tools return."""
 
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
@@ -77,7 +79,8 @@ def build_server(folio: Folio) -> MCPServer:
         (a list cut off between two rows looks complete), so ask the user whether all their holdings are listed
         before approving.
         Returns the positions and total read, changes since the last approved import, and review_reasons from the
-        checks (arithmetic, currency, account name, jumps, duplicates). Nothing changes until approve_import."""
+        checks (arithmetic, currency, account name, jumps, duplicates). Nothing changes until approve_import, unless
+        the user turned on auto-approval and the import is clean: then auto_approved is true and it is already saved."""
         return folio.import_screenshot(account, image_paths)
 
     @tool(READ)
@@ -97,7 +100,8 @@ def build_server(folio: Folio) -> MCPServer:
 
     @tool(WRITE)
     def reject_import(import_id: int, reason: str = "") -> dict:
-        """Discard a pending import (wrong numbers, wrong account, unclear screenshot). The portfolio is unchanged."""
+        """Discard a pending import (wrong numbers, wrong account, unclear screenshot). The portfolio is unchanged.
+        Also undoes an auto-approved import while it is still the account's latest: the previous state returns."""
         return folio.reject_import(import_id, reason)
 
     @tool(READ)
@@ -122,7 +126,11 @@ def main() -> None:
 
     home = folio_home()
     inbox = Path(os.environ.get("FOLIO_INBOX") or home / "inbox")
-    folio = Folio(Store(home / "folio.db"), lambda: ClaudeExtractor(cache_dir=home / "cache"), inbox)
+    auto = os.environ.get("FOLIO_AUTO_APPROVE", "").strip().lower()
+    if auto not in ("", "off", "clean"):
+        raise SystemExit(f"FOLIO_AUTO_APPROVE must be 'clean' or 'off', not {auto!r}")
+    folio = Folio(Store(home / "folio.db"), lambda: ClaudeExtractor(cache_dir=home / "cache"), inbox,
+                  auto_approve_clean=auto == "clean")
     build_server(folio).run()
 
 

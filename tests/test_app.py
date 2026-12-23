@@ -407,3 +407,56 @@ def test_the_model_cannot_write_the_users_confirmation(folio_with, tmp_path):
     assert r["completeness"].startswith("unverified")
     with pytest.raises(FolioError, match="holdings listed"):
         f.approve_import(r["import_id"])
+
+
+# auto-approval of clean imports (opt-in by the user, FOLIO_AUTO_APPROVE=clean)
+
+def auto_folio(tmp_path, *outputs):
+    return Folio(Store(tmp_path / "folio.db"), Scripted(*outputs), inbox=tmp_path, auto_approve_clean=True)
+
+
+def test_auto_approve_is_off_by_default(folio_with, tmp_path):
+    f = folio_with(snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)), snap(160.0, A=(1, 60, 60.0), B=(2, 50, 100.0)))
+    f.add_account("Northwind", "EUR")
+    f.approve_import(f.import_screenshot("Northwind", image(tmp_path / "1.png", "red"))["import_id"])
+    r = f.import_screenshot("Northwind", image(tmp_path / "2.png", "blue"))
+    assert r["status"] == "pending" and not r["auto_approved"]
+
+
+def test_clean_import_is_auto_approved_and_can_be_undone(tmp_path):
+    f = auto_folio(tmp_path, snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)),
+                   snap(160.0, A=(1, 60, 60.0), B=(2, 50, 100.0)))
+    f.add_account("Northwind", "EUR")
+    first = f.import_screenshot("Northwind", image(tmp_path / "1.png", "red"))
+    assert first["status"] == "pending"                       # first import: nothing to compare against
+    f.approve_import(first["import_id"])
+    r = f.import_screenshot("Northwind", image(tmp_path / "2.png", "blue"))
+    assert r["status"] == "approved" and r["auto_approved"] and "undo" in r
+    assert f.portfolio_summary()["total_by_currency"] == {"EUR": 160.0}
+    f.reject_import(r["import_id"], "misread")                # undo: the previous state returns
+    assert f.portfolio_summary()["total_by_currency"] == {"EUR": 150.0}
+    with pytest.raises(FolioError, match="already approved"):
+        f.reject_import(first["import_id"])                   # a user-approved import is not undone this way
+
+
+def test_auto_approve_skips_flagged_and_unverified_imports(tmp_path):
+    f = auto_folio(tmp_path, snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)),
+                   snap(999.0, A=(1, 50, 50.0), B=(2, 50, 100.0)),      # rows don't add up
+                   snap(None, A=(1, 50, 50.0), B=(2, 50, 100.0)),       # no total: could be cut off unseen
+                   snap(160.0, partial=True, A=(1, 60, 60.0)))           # cut off
+    f.add_account("Northwind", "EUR")
+    f.approve_import(f.import_screenshot("Northwind", image(tmp_path / "1.png", "red"))["import_id"])
+    for n, color in enumerate(["blue", "green", "yellow"]):
+        r = f.import_screenshot("Northwind", image(tmp_path / f"{n}.png", color))
+        assert r["status"] == "pending" and not r["auto_approved"], r["completeness"]
+
+
+def test_an_auto_approval_replaced_by_a_later_import_cannot_be_undone(tmp_path):
+    f = auto_folio(tmp_path, snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)),
+                   snap(160.0, A=(1, 60, 60.0), B=(2, 50, 100.0)), snap(170.0, A=(1, 70, 70.0), B=(2, 50, 100.0)))
+    f.add_account("Northwind", "EUR")
+    f.approve_import(f.import_screenshot("Northwind", image(tmp_path / "1.png", "red"))["import_id"])
+    r2 = f.import_screenshot("Northwind", image(tmp_path / "2.png", "blue"))
+    f.import_screenshot("Northwind", image(tmp_path / "3.png", "green"))
+    with pytest.raises(FolioError, match="later import replaced it"):
+        f.reject_import(r2["import_id"])
