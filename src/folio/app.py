@@ -16,7 +16,8 @@ from .extractors.base import Extractor
 from .extractors.claude import media_type
 from .schema import AccountContext
 from .merge import merge_snapshots
-from .portfolio import USER_CONFIRMED_ALL_LISTED, AccountState, completeness, diff, snapshot_total, summary
+from .portfolio import (USER_CONFIRMED_ALL_LISTED, AccountState, completeness, diff, snapshot_total, summary,
+                        unchecked_values)
 from .store import Import, Store
 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -49,6 +50,7 @@ def _import_view(imp: Import, account: str) -> dict:
         "needs_review": s.needs_review, "review_reasons": s.review_reasons,
         "currency": s.currency, "displayed_total": s.displayed_total, "total": snapshot_total(s),
         "is_partial": s.is_partial, "completeness": completeness(s),
+        "unchecked_values": unchecked_values(s),
         "positions": [p.model_dump(exclude={"confidence"}) for p in s.positions],
     }
 
@@ -223,10 +225,14 @@ class Folio:
                              "otherwise reject it and ask for a clearer screenshot")
         state = completeness(snap)
         if state.startswith("unverified") and not user_confirmed_all_holdings_listed:
+            unchecked = unchecked_values(snap)
+            amounts = ("" if not unchecked else
+                       f" There is also no total to check the amounts against, and these have no unit price to "
+                       f"recompute them, so confirm their values too: {', '.join(unchecked)}.")
             raise FolioError("no total on screen proves every holding was captured (a list cut off between two rows "
                              f"looks complete). Ask the user whether all {len(snap.positions)} holdings listed are all "
-                             "they hold in this account; approve with user_confirmed_all_holdings_listed=true only if "
-                             "they say yes, otherwise ask for the missing screenshots")
+                             f"they hold in this account.{amounts} Approve with user_confirmed_all_holdings_listed=true "
+                             "only if they say yes, otherwise ask for the missing screenshots")
         if user_confirmed_all_holdings_listed and state.split(":")[0] in ("unverified", "cut_off"):
             # the person, who can see the app, overrides the model's 'cut off' read; the total then comes from the rows
             snap = snap.model_copy(deep=True)

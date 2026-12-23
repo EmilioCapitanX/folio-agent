@@ -71,7 +71,7 @@ On 60 unseen screenshots from the hard synthetic set (varied designs, decoy amou
 - **`extractors/oracle.py`, `noisy.py`**: a perfect and a deliberately broken extractor, which check that the harness itself scores correctly.
 - **`mcp_server.py`, `app.py`, `store.py`, `portfolio.py`**: the agent side. Claude calls the tools; a local SQLite store keeps accounts and imports; totals, changes and allocation are computed in `portfolio.py`.
 
-**Method:** separate dev sets (for reading failures) and held-out sets (for reporting), generated with different seeds, so prompt changes can't simply be tuned to the test. 115 tests; CI runs them plus a no-API smoke eval on every push.
+**Method:** separate dev sets (for reading failures) and held-out sets (for reporting), generated with different seeds, so prompt changes can't simply be tuned to the test. 118 tests; CI runs them plus a no-API smoke eval on every push.
 
 ## Run it
 
@@ -125,10 +125,29 @@ For Claude Desktop, add the same command under `mcpServers` in `claude_desktop_c
 
 **Auto-approval (opt-in):** with `--env FOLIO_AUTO_APPROVE=clean`, an import is saved without asking only when nothing is flagged, its rows add up to the total on screen, and the account has an earlier approved import to compare against. Everything else still waits for you, and `reject_import` undoes an auto-approval while it is the account's latest. The setting is the user's, not the model's: no tool can turn it on.
 
+### Run it for real
+
+To track your own accounts (not the demo), connect the server with an API key:
+
+```bash
+pip install -e ".[mcp]"
+# get a key at https://console.anthropic.com -> API keys (separate from a Claude.ai subscription)
+claude mcp add folio --env ANTHROPIC_API_KEY=sk-ant-... -- python -m folio.mcp_server
+claude
+```
+
+Then, in Claude: *"Add my broker account (USD), then import the screenshot at ~/Downloads/broker.png."* Claude reads it, shows the total and any flags, and asks before saving. Point it at a folder with `FOLIO_INBOX` and you can say "import everything new in my inbox."
+
+- **Cost.** The server calls the Claude API to read each screenshot; that is billed per use, separate from any Claude subscription. At the measured rates a screenshot is about 2 cents on Opus, 1 cent on Sonnet, and under a tenth of a cent on Haiku (`--env FOLIO_MODEL=claude-haiku-5-5`). A monthly update of a dozen accounts is a few cents to about fifty cents. Reading is the only billed step; the checks, totals and history run locally for free.
+- **Where your data lives.** Accounts and imports are in a SQLite file in `FOLIO_HOME` (default `~/.folio`), on your machine only. Nothing is uploaded except the screenshot bytes sent to the API to be read. The screenshots themselves are never stored by the server; keep or delete them yourself.
+- **Backups.** Every approval first copies the database to `FOLIO_HOME/backups` (the last 20 are kept). `backup_data` makes an extra copy on demand, and `export_portfolio` writes a readable JSON of everything, so you are never locked in.
+- **Fixing mistakes.** `rollback_account` undoes the last approval; `rename_account`, `set_account_currency` and `remove_account` (reversible with `restore_account`) manage accounts.
+- **What it does not do yet.** No typed updates ("bought 5 VOO at 480") — screenshots only. An account holds one display currency. And the reading step has been tried on only a handful of real screenshots (see Limitations), so check the first few imports against your apps before you trust it.
+
 ## Limitations
 
 - **Synthetic screens are cleaner than real apps**, so treat these scores as a ceiling, not a forecast. The plan is a small, private set of redacted real screenshots, never published.
-- **One known validator blind spot:** on a list that shows no unit price, a small misread on a complete screen can pass the 0.1% total check. Haiku's 26-cent misread was caught only because that list was cut off anyway.
+- **Values with no price and no total can only be confirmed by a person, not by code.** A holding shown with a value but no unit price, on a screen with no total, has nothing to check it against. The server surfaces these (`unchecked_values`) and the approval step asks you to confirm the amounts, so the error is no longer silent — but closing it depends on you, not the code. When a total *is* shown and the rows add up, the sum is verified to ~0.1%; a single small row could still be off by less than that and pass, which matters for per-row allocation but not the account total.
 - **A wrong USD/MXN account setting can't be detected from an app that shows only `$`**, so the app must confirm the currency when an account is added.
 - One display currency per account. History checks (currency change, total jump, duplicate import) are unit-tested, because the eval sets have no account history.
 - **The MCP workflow has been tried on only 5 real screenshots from 4 apps.** "Approve only after the user says yes" relies on the tool description and the client's confirmation prompt. The code enforces it only for flagged imports and for lists no total can verify; with auto-approval on, clean imports are saved without asking. A mistake is recoverable: `rollback_account` undoes the last approval, and every approval backs the database up first.

@@ -56,6 +56,18 @@ def snapshot_total(s: Snapshot) -> Optional[float]:
     return None
 
 
+def unchecked_values(s: Snapshot) -> list[str]:
+    """Names of holdings whose value code cannot confirm: no unit price to recompute it (quantity x price), and no
+    displayed total the whole list reconciles against. Such a value rests only on the model's read, so a small
+    misread would pass every arithmetic check silently; a person has to confirm the amount. When the rows add up to
+    a total on screen, the sum is checked (to ~0.1%) and this returns nothing."""
+    reconciled = (s.displayed_total is not None and not s.is_partial and bool(s.positions)
+                  and all(p.value is not None for p in s.positions))
+    if reconciled:
+        return []
+    return [p.name for p in s.positions if p.value is not None and (p.quantity is None or p.price is None)]
+
+
 def _r(x: Optional[float]) -> Optional[float]:
     return None if x is None else round(x, 2)
 

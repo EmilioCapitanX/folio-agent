@@ -103,7 +103,8 @@ def build_server(folio: Folio, extra_instructions: str = "") -> MCPServer:
         state. Overlapping rows are merged in code; conflicts and missing parts are flagged.
         Check 'completeness': if it is 'unverified', no total was on screen to prove every holding was captured
         (a list cut off between two rows looks complete), so ask the user whether all their holdings are listed
-        before approving.
+        before approving. 'unchecked_values' lists any holdings whose amount code could not verify (no unit price
+        and no total to reconcile against): read those amounts back to the user to confirm.
         Returns the positions and total read, changes since the last approved import, and review_reasons from the
         checks (arithmetic, currency, account name, jumps, duplicates). Nothing changes until approve_import, unless
         the user turned on auto-approval and the import is clean: then auto_approved is true and it is already saved."""

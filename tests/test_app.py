@@ -581,3 +581,37 @@ def test_archive_hides_from_totals_and_blocks_import_until_restored(folio_with, 
     assert f.list_accounts()[0]["total"] == 150.0
     with pytest.raises(FolioError, match="not archived"):
         f.restore_account("Northwind")
+
+
+# the last silent-error case: a value with no unit price and no total to reconcile it
+
+def bankish(total, cur="EUR", name="Aurora", partial=False, **lines):
+    """Value-only rows, like a bank app: no ticker, quantity or price."""
+    pos = [Position(name=n, value=v) for n, v in lines.items()]
+    return Snapshot(account_name=name, currency=cur, displayed_total=total, positions=pos, is_partial=partial)
+
+
+def test_unchecked_values_only_when_no_price_and_no_reconciling_total():
+    from folio.portfolio import unchecked_values
+    assert unchecked_values(bankish(150.0, Checking=50.0, Savings=100.0)) == []        # total reconciles the rows
+    assert unchecked_values(bankish(None, Checking=50.0, Savings=100.0)) == ["Checking", "Savings"]
+    assert unchecked_values(snap(None, A=(1, 50, 50.0))) == []                          # has a unit price to recheck
+
+
+def test_no_total_value_only_import_must_have_the_amounts_confirmed(folio_with, tmp_path):
+    f = folio_with(bankish(None, Checking=3410.55, Savings=12800.00))
+    f.add_account("Aurora", "EUR")
+    r = f.import_screenshot("Aurora", image(tmp_path / "b.png"))
+    assert r["completeness"].startswith("unverified") and r["unchecked_values"] == ["Checking", "Savings"]
+    with pytest.raises(FolioError, match="confirm their values too"):
+        f.approve_import(r["import_id"])
+    # the user, having checked the balances on the phone, confirms
+    assert f.approve_import(r["import_id"], user_confirmed_all_holdings_listed=True)["status"] == "approved"
+
+
+def test_a_total_that_reconciles_leaves_nothing_to_confirm(folio_with, tmp_path):
+    f = folio_with(bankish(150.0, Checking=50.0, Savings=100.0))
+    f.add_account("Aurora", "EUR")
+    r = f.import_screenshot("Aurora", image(tmp_path / "b.png"))
+    assert r["unchecked_values"] == [] and r["completeness"].startswith("verified")
+    assert f.approve_import(r["import_id"])["status"] == "approved"      # no confirmation needed
