@@ -25,6 +25,7 @@ class Account:
     id: int
     name: str
     currency: str
+    archived_at: Optional[str] = None
 
 
 @dataclass
@@ -40,7 +41,8 @@ class Import:
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, currency TEXT NOT NULL, created_at TEXT NOT NULL);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, currency TEXT NOT NULL, created_at TEXT NOT NULL,
+  archived_at TEXT);
 CREATE TABLE IF NOT EXISTS imports (
   id INTEGER PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id), created_at TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
@@ -54,11 +56,24 @@ def _now() -> str:
 
 class Store:
     def __init__(self, path: Path | str):
-        if str(path) != ":memory:":
+        self.path = str(path)
+        if self.path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(str(path), check_same_thread=False)
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        # a database created before archiving existed has no archived_at column; add it
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(accounts)")}
+        if "archived_at" not in cols:
+            with self.db:
+                self.db.execute("ALTER TABLE accounts ADD COLUMN archived_at TEXT")
+
+    @staticmethod
+    def _acc(r: sqlite3.Row) -> Account:
+        return Account(r["id"], r["name"], r["currency"], r["archived_at"])
 
     # accounts
     def add_account(self, name: str, currency: str) -> Account:
@@ -67,13 +82,28 @@ class Store:
                                   (name.strip(), currency.upper(), _now()))
         return Account(cur.lastrowid, name.strip(), currency.upper())
 
-    def account(self, name: str) -> Optional[Account]:
+    def account(self, name: str, include_archived: bool = False) -> Optional[Account]:
         r = self.db.execute("SELECT * FROM accounts WHERE name = ?", (name.strip(),)).fetchone()
-        return Account(r["id"], r["name"], r["currency"]) if r else None
+        if r is None or (r["archived_at"] is not None and not include_archived):
+            return None
+        return self._acc(r)
 
-    def accounts(self) -> list[Account]:
-        return [Account(r["id"], r["name"], r["currency"])
-                for r in self.db.execute("SELECT * FROM accounts ORDER BY name")]
+    def accounts(self, include_archived: bool = False) -> list[Account]:
+        q = "SELECT * FROM accounts" + ("" if include_archived else " WHERE archived_at IS NULL") + " ORDER BY name"
+        return [self._acc(r) for r in self.db.execute(q)]
+
+    def rename_account(self, account_id: int, new_name: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE accounts SET name = ? WHERE id = ?", (new_name.strip(), account_id))
+
+    def set_currency(self, account_id: int, currency: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE accounts SET currency = ? WHERE id = ?", (currency.upper(), account_id))
+
+    def set_archived(self, account_id: int, archived: bool) -> None:
+        with self.db:
+            self.db.execute("UPDATE accounts SET archived_at = ? WHERE id = ?",
+                            (_now() if archived else None, account_id))
 
     # imports
     def _imp(self, r: sqlite3.Row) -> Import:
@@ -111,3 +141,24 @@ class Store:
         r = self.db.execute("SELECT * FROM imports WHERE account_id = ? AND status = 'approved' ORDER BY id DESC LIMIT 1",
                             (account_id,)).fetchone()
         return self._imp(r) if r else None
+
+    # backups
+    def backup(self, dest_dir: Optional[Path | str] = None, keep: int = 20) -> Optional[Path]:
+        """Copy the database to a timestamped file using SQLite's online backup, so it is safe while the server
+        runs. Keeps the newest `keep` copies in <db folder>/backups (or dest_dir). Returns None for an in-memory db."""
+        if self.path == ":memory:":
+            return None
+        stem = Path(self.path).stem
+        dest = Path(dest_dir) if dest_dir else Path(self.path).parent / "backups"
+        dest.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        out = dest / f"{stem}-{stamp}.db"
+        n = 0
+        while out.exists():                       # more than one backup in the same second
+            n += 1
+            out = dest / f"{stem}-{stamp}-{n}.db"
+        with sqlite3.connect(out) as target:
+            self.db.backup(target)
+        for old in sorted(dest.glob(f"{stem}-*.db"))[:-keep] if keep > 0 else []:
+            old.unlink()
+        return out

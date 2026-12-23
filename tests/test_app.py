@@ -507,3 +507,77 @@ def test_demo_reads_only_its_own_screenshots_and_resets_only_its_folder(tmp_path
     assert (other / "folio.db").exists()
     demo.reset(home)
     assert not home.exists()
+
+
+# backup, export, account management and corrections
+
+def approved_account(f, tmp_path, name="Northwind", cur="EUR", color="red", **rows):
+    if not f.store.account(name):
+        f.add_account(name, cur)
+    r = f.import_screenshot(name, image(tmp_path / f"{name}_{color}.png", color))
+    f.approve_import(r["import_id"], user_accepted_review_reasons=r["needs_review"])
+    return r
+
+
+def test_each_approval_backs_up_the_database(folio_with, tmp_path):
+    f = folio_with(snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)), snap(160.0, A=(1, 60, 60.0), B=(2, 50, 100.0)))
+    approved_account(f, tmp_path, color="red")
+    approved_account(f, tmp_path, color="blue")
+    backups = sorted((tmp_path / "backups").glob("folio-*.db"))
+    assert len(backups) == 2
+    assert Store(backups[-1]).account("Northwind") is not None     # a real, openable copy
+
+
+def test_backup_data_and_export_write_files(folio_with, tmp_path):
+    f = folio_with(snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)))
+    approved_account(f, tmp_path)
+    assert Path(f.backup_data()["backup"]).exists()
+    out = f.export_portfolio()
+    data = json.loads(Path(out["export"]).read_text(encoding="utf-8"))
+    assert out["total_by_currency"] == {"EUR": 150.0}
+    acc = data["accounts"][0]
+    assert acc["account"] == "Northwind" and acc["total"] == 150.0 and len(acc["positions"]) == 2
+    assert acc["history"][0]["total"] == 150.0
+
+
+def test_rollback_restores_the_previous_approved_state(folio_with, tmp_path):
+    f = folio_with(snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)), snap(160.0, A=(1, 60, 60.0), B=(2, 50, 100.0)))
+    approved_account(f, tmp_path, color="red")
+    approved_account(f, tmp_path, color="blue")
+    assert f.list_accounts()[0]["total"] == 160.0
+    r = f.rollback_account("Northwind")
+    assert r["total"] == 150.0 and f.list_accounts()[0]["total"] == 150.0
+    f.rollback_account("Northwind")                                # roll back the only remaining import
+    assert f.list_accounts()[0]["total"] is None
+    with pytest.raises(FolioError, match="no approved import"):
+        f.rollback_account("Northwind")
+
+
+def test_rename_and_currency_keep_history(folio_with, tmp_path):
+    f = folio_with(snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)))
+    approved_account(f, tmp_path, cur="USD")
+    f.rename_account("Northwind", "Fidelity")
+    with pytest.raises(FolioError, match="no account named"):
+        f.account_history("Northwind")
+    assert f.account_history("Fidelity")[0]["total"] == 150.0
+    r = f.set_account_currency("Fidelity", "EUR")
+    assert r["currency"] == "EUR" and "not converted" in r["note"]
+    assert f.portfolio_summary()["total_by_currency"] == {"EUR": 150.0}   # grouped under the new currency
+    with pytest.raises(FolioError, match="not an ISO 4217"):
+        f.set_account_currency("Fidelity", "euro")
+
+
+def test_archive_hides_from_totals_and_blocks_import_until_restored(folio_with, tmp_path):
+    f = folio_with(snap(150.0, A=(1, 50, 50.0), B=(2, 50, 100.0)), snap(90.0, X=(1, 90, 90.0)))
+    approved_account(f, tmp_path)
+    f.remove_account("Northwind")
+    assert f.list_accounts() == [] and f.portfolio_summary()["total_by_currency"] == {}
+    assert [a["account"] for a in f.list_accounts(include_archived=True)] == ["Northwind"]
+    with pytest.raises(FolioError, match="archived"):
+        f.import_screenshot("Northwind", image(tmp_path / "x.png", "purple"))
+    with pytest.raises(FolioError, match="archived"):                     # can't reuse an archived name
+        f.add_account("Northwind", "EUR")
+    f.restore_account("Northwind")
+    assert f.list_accounts()[0]["total"] == 150.0
+    with pytest.raises(FolioError, match="not archived"):
+        f.restore_account("Northwind")

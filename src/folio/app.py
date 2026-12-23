@@ -6,6 +6,8 @@ is saved is left to code and to the person approving.
 from __future__ import annotations
 
 import hashlib
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -70,30 +72,75 @@ class Folio:
     def _account(self, name: str):
         acc = self.store.account(name)
         if acc is None:
+            if self.store.account(name, include_archived=True):
+                raise FolioError(f"account {name!r} is archived; restore_account({name!r}) to use it again")
             known = ", ".join(a.name for a in self.store.accounts()) or "none yet"
             raise FolioError(f"no account named {name!r} (accounts: {known}); add it first with its currency")
         return acc
 
-    # accounts
-    def add_account(self, name: str, currency: str) -> dict:
-        cur = currency.strip().upper()
+    @staticmethod
+    def _currency(code: str) -> str:
+        cur = code.strip().upper()
         if len(cur) != 3 or not cur.isalpha():
-            raise FolioError(f"{currency!r} is not an ISO 4217 code such as USD, EUR or MXN")
+            raise FolioError(f"{code!r} is not an ISO 4217 code such as USD, EUR or MXN")
+        return cur
+
+    def _free_name(self, name: str) -> str:
         if not name.strip():
             raise FolioError("the account needs a name")
-        if self.store.account(name):
-            raise FolioError(f"account {name!r} already exists")
+        existing = self.store.account(name, include_archived=True)
+        if existing:
+            where = "archived" if existing.archived_at else "already exists"
+            raise FolioError(f"account {name.strip()!r} {where}")
+        return name.strip()
+
+    # accounts
+    def add_account(self, name: str, currency: str) -> dict:
+        cur = self._currency(currency)
+        name = self._free_name(name)
         acc = self.store.add_account(name, cur)
         return {"account": acc.name, "currency": acc.currency}
 
-    def list_accounts(self) -> list[dict]:
+    def rename_account(self, name: str, new_name: str) -> dict:
+        acc = self._account(name)
+        new_name = self._free_name(new_name)
+        self.store.rename_account(acc.id, new_name)
+        return {"account": new_name, "was": acc.name, "currency": acc.currency}
+
+    def set_account_currency(self, name: str, currency: str) -> dict:
+        acc = self._account(name)
+        cur = self._currency(currency)
+        self.store.set_currency(acc.id, cur)
+        return {"account": acc.name, "currency": cur, "was": acc.currency,
+                "note": "used to read future screenshots and to group totals; past imports keep the currency they "
+                        "were saved with and are not converted"}
+
+    def remove_account(self, name: str) -> dict:
+        acc = self._account(name)
+        self.store.set_archived(acc.id, True)
+        return {"account": acc.name, "status": "archived",
+                "note": f"hidden from totals; its history is kept. restore_account({acc.name!r}) brings it back"}
+
+    def restore_account(self, name: str) -> dict:
+        acc = self.store.account(name, include_archived=True)
+        if acc is None:
+            raise FolioError(f"no account named {name!r}")
+        if acc.archived_at is None:
+            raise FolioError(f"account {acc.name!r} is not archived")
+        self.store.set_archived(acc.id, False)
+        return {"account": acc.name, "status": "active"}
+
+    def list_accounts(self, include_archived: bool = False) -> list[dict]:
         out = []
-        for a in self.store.accounts():
+        for a in self.store.accounts(include_archived=include_archived):
             last = self.store.latest_approved(a.id)
-            out.append({"account": a.name, "currency": a.currency,
-                        "total": snapshot_total(last.snapshot) if last else None,
-                        "as_of": last.created_at if last else None,
-                        "pending_imports": len(self.store.imports(a.id, "pending"))})
+            row = {"account": a.name, "currency": a.currency,
+                   "total": snapshot_total(last.snapshot) if last else None,
+                   "as_of": last.created_at if last else None,
+                   "pending_imports": len(self.store.imports(a.id, "pending"))}
+            if a.archived_at is not None:
+                row["archived"] = True
+            out.append(row)
         return out
 
     # screenshots
@@ -152,6 +199,7 @@ class Folio:
         imp = self.store.add_import(acc.id, snap, ",".join(shas))
         if self.auto_approve_clean and clean_reason(snap, prev) is None:
             self.store.set_status(imp.id, "approved", AUTO_APPROVED)
+            self._backup()
             imp = self.store.get_import(imp.id)
         view = _import_view(imp, acc.name)
         view["auto_approved"] = imp.status == "approved"
@@ -186,6 +234,7 @@ class Folio:
             snap.review_reasons.append(USER_CONFIRMED_ALL_LISTED)
             self.store.update_snapshot(import_id, snap)
         self.store.set_status(import_id, "approved")
+        self._backup()
         return {"import_id": import_id, "status": "approved", "total": snapshot_total(snap),
                 "completeness": completeness(snap)}
 
@@ -201,6 +250,21 @@ class Folio:
         self.store.set_status(import_id, "rejected", reason or None)
         return {"import_id": import_id, "status": "rejected"}
 
+    def rollback_account(self, account: str) -> dict:
+        """Undo the account's latest approved import, whoever approved it. The previous approved import becomes
+        current again (or the account goes back to empty). For correcting a mistake noticed after approval."""
+        acc = self._account(account)
+        latest = self.store.latest_approved(acc.id)
+        if latest is None:
+            raise FolioError(f"{acc.name} has no approved import to roll back")
+        self.store.set_status(latest.id, "rejected", "rolled back by the user")
+        self._backup()
+        now = self.store.latest_approved(acc.id)
+        return {"account": acc.name, "rolled_back_import": latest.id,
+                "total": snapshot_total(now.snapshot) if now else None,
+                "as_of": now.created_at if now else None,
+                "note": "the account is empty again" if now is None else "the previous approved import is current again"}
+
     def _pending(self, import_id: int) -> Import:
         imp = self.store.get_import(import_id)
         if imp is None:
@@ -208,6 +272,57 @@ class Folio:
         if imp.status != "pending":
             raise FolioError(f"import {import_id} is already {imp.status}")
         return imp
+
+    # backup and export
+    def _home(self) -> Optional[Path]:
+        return None if self.store.path == ":memory:" else Path(self.store.path).parent
+
+    def _backup(self) -> None:
+        try:                                     # a backup must never block an approval
+            self.store.backup()
+        except Exception:
+            pass
+
+    def backup_data(self) -> dict:
+        path = self.store.backup()
+        if path is None:
+            raise FolioError("this store is in memory; there is nothing on disk to back up")
+        return {"backup": str(path), "note": "a copy of the whole database; backups also run automatically on each approval"}
+
+    def export_portfolio(self, path: Optional[str] = None) -> dict:
+        """Write the whole portfolio (every account, its current holdings and its history) to a JSON file, so the
+        data is portable and readable outside this tool. Computed in code from approved imports only."""
+        accounts = []
+        for a in self.store.accounts(include_archived=True):
+            approved = self.store.imports(a.id, "approved")
+            last = approved[-1] if approved else None
+            history, prev = [], None
+            for imp in approved:
+                total = snapshot_total(imp.snapshot)
+                history.append({"import_id": imp.id, "imported_at": imp.created_at, "total": total,
+                                "change": None if prev is None or total is None else round(total - prev, 2)})
+                prev = total if total is not None else prev
+            accounts.append({
+                "account": a.name, "currency": a.currency, "archived": a.archived_at is not None,
+                "as_of": last.created_at if last else None,
+                "total": snapshot_total(last.snapshot) if last else None,
+                "completeness": completeness(last.snapshot) if last else None,
+                "positions": [p.model_dump(exclude={"confidence"}) for p in last.snapshot.positions] if last else [],
+                "history": history,
+            })
+        data = {"exported_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "accounts": accounts,
+                "summary": self.portfolio_summary()}
+        if path is not None:
+            out = Path(path).expanduser()
+        else:
+            home = self._home()
+            if home is None:
+                raise FolioError("pass a file path: this store is in memory and has no folder to export into")
+            out = home / "exports" / f"folio-export-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"export": str(out), "accounts": len(accounts),
+                "total_by_currency": data["summary"]["total_by_currency"]}
 
     # questions, answered in code
     def portfolio_summary(self, base_currency: Optional[str] = None,

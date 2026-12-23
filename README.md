@@ -71,7 +71,7 @@ On 60 unseen screenshots from the hard synthetic set (varied designs, decoy amou
 - **`extractors/oracle.py`, `noisy.py`**: a perfect and a deliberately broken extractor, which check that the harness itself scores correctly.
 - **`mcp_server.py`, `app.py`, `store.py`, `portfolio.py`**: the agent side. Claude calls the tools; a local SQLite store keeps accounts and imports; totals, changes and allocation are computed in `portfolio.py`.
 
-**Method:** separate dev sets (for reading failures) and held-out sets (for reporting), generated with different seeds, so prompt changes can't simply be tuned to the test. 110 tests; CI runs them plus a no-API smoke eval on every push.
+**Method:** separate dev sets (for reading failures) and held-out sets (for reporting), generated with different seeds, so prompt changes can't simply be tuned to the test. 115 tests; CI runs them plus a no-API smoke eval on every push.
 
 ## Run it
 
@@ -98,6 +98,8 @@ Useful options: `--prompt v1|v2`, `--model`, `--account-context none|correct|mix
 | `list_new_screenshots` | Images in your inbox folder that haven't been imported |
 | `import_screenshot` | One vision call per screenshot plus the validators, saved as **pending**, with changes since the last approved import. A list too long for one screen is imported as one set of scrolled screenshots: the overlap is removed in code, and conflicts or a missing part are flagged |
 | `approve_import`, `reject_import` | Nothing changes until you approve. A flagged import is refused unless the call says you accepted its review reasons |
+| `rollback_account`, `rename_account`, `set_account_currency`, `remove_account`, `restore_account` | Fix a mistake noticed after approval, and manage accounts. `remove_account` archives (keeps history); `rollback_account` restores the previous approved state |
+| `backup_data`, `export_portfolio` | A copy of the database runs automatically on each approval; these make an extra copy and write a readable JSON of everything |
 | `portfolio_summary`, `account_history` | Totals by account and currency, holdings merged across accounts, allocation, history: all computed in code. Currency conversion only with rates you give, never fetched silently |
 
 Three checks were added for the agent setting: `holdings_replaced` (none of the account's previous assets appear, so Claude probably picked the wrong account), `account_changed` (the app name differs from the last import) and `duplicate_image` (the same screenshot imported twice).
@@ -119,7 +121,7 @@ pip install -e ".[mcp]"
 claude mcp add folio --env ANTHROPIC_API_KEY=sk-ant-... -- python -m folio.mcp_server   # Claude Code
 ```
 
-For Claude Desktop, add the same command under `mcpServers` in `claude_desktop_config.json`. Data stays on your machine in `FOLIO_HOME` (default `~/.folio`); `FOLIO_INBOX` sets the screenshot folder (default `~/.folio/inbox`). Screenshots are read with Claude Opus 5.5 by default (`FOLIO_MODEL` overrides it).
+For Claude Desktop, add the same command under `mcpServers` in `claude_desktop_config.json`. Data stays on your machine in `FOLIO_HOME` (default `~/.folio`); `FOLIO_INBOX` sets the screenshot folder (default `~/.folio/inbox`). Screenshots are read with Claude Opus 5.5 by default (`FOLIO_MODEL` overrides it). The database is copied to `FOLIO_HOME/backups` on every approval (the last 20 are kept), so an edit is never a one-way door.
 
 **Auto-approval (opt-in):** with `--env FOLIO_AUTO_APPROVE=clean`, an import is saved without asking only when nothing is flagged, its rows add up to the total on screen, and the account has an earlier approved import to compare against. Everything else still waits for you, and `reject_import` undoes an auto-approval while it is the account's latest. The setting is the user's, not the model's: no tool can turn it on.
 
@@ -129,12 +131,12 @@ For Claude Desktop, add the same command under `mcpServers` in `claude_desktop_c
 - **One known validator blind spot:** on a list that shows no unit price, a small misread on a complete screen can pass the 0.1% total check. Haiku's 26-cent misread was caught only because that list was cut off anyway.
 - **A wrong USD/MXN account setting can't be detected from an app that shows only `$`**, so the app must confirm the currency when an account is added.
 - One display currency per account. History checks (currency change, total jump, duplicate import) are unit-tested, because the eval sets have no account history.
-- **The MCP workflow has been tried on only 5 real screenshots from 4 apps.** "Approve only after the user says yes" relies on the tool description and the client's confirmation prompt. The code enforces it only for flagged imports and for lists no total can verify; with auto-approval on, clean imports are saved without asking.
+- **The MCP workflow has been tried on only 5 real screenshots from 4 apps.** "Approve only after the user says yes" relies on the tool description and the client's confirmation prompt. The code enforces it only for flagged imports and for lists no total can verify; with auto-approval on, clean imports are saved without asking. A mistake is recoverable: `rollback_account` undoes the last approval, and every approval backs the database up first.
 - **Not built yet:** text updates ("bought 5 VOO at 480"), and the serverless endpoint plus mobile review screen that connect this to my dashboard app.
 
 ## Privacy
 
-No real balances, account numbers or API keys are in this repo; every screenshot is generated, with fictional brands. `data/`, `reports/`, `.cache/` and `.env` are git-ignored.
+No real balances, account numbers or API keys are in this repo; every screenshot is generated, with fictional brands. `data/`, `reports/`, `.cache/` and `.env` are git-ignored. Backups and exports stay in `FOLIO_HOME` (default `~/.folio`), outside the repo.
 
 ---
 

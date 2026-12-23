@@ -29,7 +29,11 @@ import_screenshot (all screenshots of one account's scrolled list in ONE call) -
 user says yes -> reject_import otherwise. If import_screenshot returns auto_approved=true, the user has turned on
 auto-approval of clean imports: it is already saved, so tell them so with the total and the changes, and that
 reject_import undoes it. Never approve a flagged import on your own judgment, and never correct or
-compute amounts yourself: quote the numbers the tools return."""
+compute amounts yourself: quote the numbers the tools return.
+Corrections: to undo a mistake noticed after approval, rollback_account restores the account's previous approved
+state. rename_account, set_account_currency and remove_account (archive, reversible with restore_account) manage
+accounts. The database is backed up automatically on each approval; backup_data makes an extra copy and
+export_portfolio writes a readable JSON of everything."""
 
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
@@ -54,15 +58,37 @@ def build_server(folio: Folio, extra_instructions: str = "") -> MCPServer:
     tool = lambda annotations: lambda fn: mcp.tool(annotations=annotations)(_explained(fn))  # noqa: E731
 
     @tool(READ)
-    def list_accounts() -> dict:
-        """List the user's accounts with their currency, latest approved total, its date, and pending imports."""
-        return {"accounts": folio.list_accounts()}
+    def list_accounts(include_archived: bool = False) -> dict:
+        """List the user's accounts with their currency, latest approved total, its date, and pending imports.
+        Archived accounts are left out unless include_archived is true."""
+        return {"accounts": folio.list_accounts(include_archived)}
 
     @tool(WRITE)
     def add_account(name: str, currency: str) -> dict:
         """Add an account. currency is the ISO 4217 code the app shows amounts in (USD, EUR, MXN...): ask the user,
         don't guess from a '$' sign. It is used to read ambiguous symbols in every later screenshot."""
         return folio.add_account(name, currency)
+
+    @tool(WRITE)
+    def rename_account(name: str, new_name: str) -> dict:
+        """Rename an account. Its history and currency are kept; only the label changes."""
+        return folio.rename_account(name, new_name)
+
+    @tool(WRITE)
+    def set_account_currency(name: str, currency: str) -> dict:
+        """Change the ISO 4217 currency an account's screenshots are read in. Affects future imports and how totals
+        are grouped; it does NOT convert past imports. Confirm with the user before using it."""
+        return folio.set_account_currency(name, currency)
+
+    @tool(WRITE)
+    def remove_account(name: str) -> dict:
+        """Archive an account: hide it from totals but keep its history. Reversible with restore_account."""
+        return folio.remove_account(name)
+
+    @tool(WRITE)
+    def restore_account(name: str) -> dict:
+        """Bring an archived account back into the portfolio."""
+        return folio.restore_account(name)
 
     @tool(READ)
     def list_new_screenshots() -> dict:
@@ -117,6 +143,23 @@ def build_server(folio: Folio, extra_instructions: str = "") -> MCPServer:
     def account_history(account: str) -> dict:
         """An account's approved totals over time, with the change between imports."""
         return {"account": account, "history": folio.account_history(account)}
+
+    @tool(WRITE)
+    def rollback_account(account: str) -> dict:
+        """Undo an account's latest approved import, to correct a mistake noticed after approval. The previous
+        approved import becomes current again (or the account goes back to empty). Confirm with the user first."""
+        return folio.rollback_account(account)
+
+    @tool(WRITE)
+    def export_portfolio(path: Optional[str] = None) -> dict:
+        """Write every account's current holdings and history to a JSON file (default: a timestamped file under
+        FOLIO_HOME/exports). For a portable, readable copy of the data."""
+        return folio.export_portfolio(path)
+
+    @tool(WRITE)
+    def backup_data() -> dict:
+        """Make an extra timestamped copy of the whole database now. Backups also run automatically on each approval."""
+        return folio.backup_data()
 
     return mcp
 
