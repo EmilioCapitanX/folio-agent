@@ -104,26 +104,7 @@ Useful options: `--prompt v1|v2`, `--model`, `--account-context none|correct|mix
 
 Three checks were added for the agent setting: `holdings_replaced` (none of the account's previous assets appear, so Claude probably picked the wrong account), `account_changed` (the app name differs from the last import) and `duplicate_image` (the same screenshot imported twice).
 
-**Dry run without API calls:** I replayed Claude's recorded answers from the eval cache through the MCP tools, with a client that fails on any network call. The run covered three accounts, a second screenshot of the same account, a screenshot filed under the wrong account, and a duplicate. It found two bugs before any real use:
-- **A wrong-account screenshot was approved unflagged.** The name check needs the app's name, but the models left it empty on 7 to 17 of 60 hard screenshots (Sonnet 7, Haiku 15, Opus 17), usually because a notification covered the header. `holdings_replaced` now catches it from the content.
-- **Empty lists reached Claude as no result at all.** MCP 2.x sends a list as one content block per item, so the tools now return objects.
-
-**Trials on real screenshots** (5 screenshots, 4 accounts, driven from Claude Code; in the second run I checked every saved number against the phone, and all matched). Real apps broke assumptions the synthetic set never tested:
-- **A silent error:** the top half of a holdings list too long for one screen was read as complete. With no total on screen, nothing could disprove it. Scrolled screenshots of one account are now one import, merged in code. Every import also reports whether its completeness could be checked against a total, and Claude asks you to confirm the count when it couldn't.
-- **One ticker listed twice** ("USDC" and "USDC in Vaults") was flagged as a duplicate row. Rows within an account are now identified by ticker and name, while holdings across accounts still combine by ticker.
-- **Holdings views without a total** dropped the account from the portfolio total. Its visible holdings are now reported as a floor, never added in.
-- **The model's "list is cut off" is unreliable on scrolled lists.** It read the top half as complete and the bottom half as cut off, because rows were scrolled away above it. So a complete two-screenshot list was saved without a total. Each part is now told to judge only what continues below it. More importantly, when no total on screen can verify a list, approving it requires the user's explicit "these are all my holdings": the code refuses otherwise. The silent error from the first trial can no longer be approved by default. In the third run the scrolled list merged into one complete import, and the approval asked for, and recorded, that confirmation.
-- **The holdings list skipped accounts without a total and coins without a value.** It now includes every approved account, and shows unvalued coins by quantity.
-- Not yet handled: apps that show the unit price and quantity but not the value. Their value is left empty rather than computed.
-
-```bash
-pip install -e ".[mcp]"
-claude mcp add folio --env ANTHROPIC_API_KEY=sk-ant-... -- python -m folio.mcp_server   # Claude Code
-```
-
-For Claude Desktop, add the same command under `mcpServers` in `claude_desktop_config.json`. Data stays on your machine in `FOLIO_HOME` (default `~/.folio`); `FOLIO_INBOX` sets the screenshot folder (default `~/.folio/inbox`). Screenshots are read with Claude Opus 5.5 by default (`FOLIO_MODEL` overrides it). The database is copied to `FOLIO_HOME/backups` on every approval (the last 20 are kept), so an edit is never a one-way door.
-
-**Auto-approval (opt-in):** with `--env FOLIO_AUTO_APPROVE=clean`, an import is saved without asking only when nothing is flagged, its rows add up to the total on screen, and the account has an earlier approved import to compare against. Everything else still waits for you, and `reject_import` undoes an auto-approval while it is the account's latest. The setting is the user's, not the model's: no tool can turn it on.
+**Hardening the agent.** Before any real use I ran the tools on Claude's recorded answers with a client that fails on any network call, then on a handful of my own screenshots. Both surfaced real bugs — a wrong-account import approved unflagged, a scrolled list read as complete, a false duplicate row — each now fixed and covered by a test. The full story, and the one still-open case (apps that show quantity and price but no value), is in the lab notebook.
 
 ### Run it for real
 
@@ -136,12 +117,12 @@ claude mcp add folio --env ANTHROPIC_API_KEY=sk-ant-... -- python -m folio.mcp_s
 claude
 ```
 
-Then, in Claude: *"Add my broker account (USD), then import the screenshot at ~/Downloads/broker.png."* Claude reads it, shows the total and any flags, and asks before saving. Point it at a folder with `FOLIO_INBOX` and you can say "import everything new in my inbox."
+(For Claude Desktop, add the same command under `mcpServers` in `claude_desktop_config.json`.) Then, in Claude: *"Add my broker account (USD), then import the screenshot at ~/Downloads/broker.png."* Claude reads it, shows the total and any flags, and asks before saving. Point it at a folder with `FOLIO_INBOX` and you can say "import everything new in my inbox."
 
-- **Cost.** The server calls the Claude API to read each screenshot; that is billed per use, separate from any Claude subscription. At the measured rates a screenshot is about 2 cents on Opus, 1 cent on Sonnet, and under a tenth of a cent on Haiku (`--env FOLIO_MODEL=claude-haiku-5-5`). A monthly update of a dozen accounts is a few cents to about fifty cents. Reading is the only billed step; the checks, totals and history run locally for free.
-- **Where your data lives.** Accounts and imports are in a SQLite file in `FOLIO_HOME` (default `~/.folio`), on your machine only. Nothing is uploaded except the screenshot bytes sent to the API to be read. The screenshots themselves are never stored by the server; keep or delete them yourself.
-- **Backups.** Every approval first copies the database to `FOLIO_HOME/backups` (the last 20 are kept). `backup_data` makes an extra copy on demand, and `export_portfolio` writes a readable JSON of everything, so you are never locked in.
-- **Fixing mistakes.** `rollback_account` undoes the last approval; `rename_account`, `set_account_currency` and `remove_account` (reversible with `restore_account`) manage accounts.
+- **Cost.** The server calls the Claude API to read each screenshot (Opus 5.5 by default; `--env FOLIO_MODEL=...` overrides), billed per use, separate from any Claude subscription. At the measured rates a screenshot is about 2 cents on Opus, 1 cent on Sonnet, and under a tenth of a cent on Haiku. A monthly update of a dozen accounts is a few cents to about fifty cents. Reading is the only billed step; the checks, totals and history run locally for free.
+- **Where your data lives.** Accounts and imports are in a SQLite file in `FOLIO_HOME` (default `~/.folio`), on your machine only. Nothing is uploaded except the screenshot bytes sent to the API to be read; the screenshots themselves are never stored by the server.
+- **Never locked in or stuck.** Every approval first copies the database to `FOLIO_HOME/backups` (last 20 kept); `export_portfolio` writes a readable JSON of everything. `rollback_account` undoes the last approval, and `rename_account` / `set_account_currency` / `remove_account` (reversible) manage accounts.
+- **Auto-approval (opt-in).** With `--env FOLIO_AUTO_APPROVE=clean`, a clean import — nothing flagged, rows add up to the total, and an earlier import to compare against — is saved without asking; everything else still waits for you. The setting is the user's, not the model's: no tool can turn it on.
 - **What it does not do yet.** No typed updates ("bought 5 VOO at 480") — screenshots only. An account holds one display currency. And the reading step has been tried on only a handful of real screenshots (see Limitations), so check the first few imports against your apps before you trust it.
 
 ## Limitations
@@ -150,7 +131,7 @@ Then, in Claude: *"Add my broker account (USD), then import the screenshot at ~/
 - **Values with no price and no total can only be confirmed by a person, not by code.** A holding shown with a value but no unit price, on a screen with no total, has nothing to check it against. The server surfaces these (`unchecked_values`) and the approval step asks you to confirm the amounts, so the error is no longer silent — but closing it depends on you, not the code. When a total *is* shown and the rows add up, the sum is verified to ~0.1%; a single small row could still be off by less than that and pass, which matters for per-row allocation but not the account total.
 - **A wrong USD/MXN account setting can't be detected from an app that shows only `$`**, so the app must confirm the currency when an account is added.
 - One display currency per account. History checks (currency change, total jump, duplicate import) are unit-tested, because the eval sets have no account history.
-- **The MCP workflow has been tried on only 5 real screenshots from 4 apps.** "Approve only after the user says yes" relies on the tool description and the client's confirmation prompt. The code enforces it only for flagged imports and for lists no total can verify; with auto-approval on, clean imports are saved without asking. A mistake is recoverable: `rollback_account` undoes the last approval, and every approval backs the database up first.
+- **The MCP workflow has been tried on only 5 real screenshots from 4 apps.** "Approve only after the user says yes" relies on the tool description and the client's confirmation prompt; the code enforces it only for flagged imports and for lists no total can verify. A mistake is recoverable (rollback and automatic backups).
 - **Not built yet:** text updates ("bought 5 VOO at 480"), and the serverless endpoint plus mobile review screen that connect this to my dashboard app.
 
 ## Privacy
@@ -195,6 +176,16 @@ With the correct currency passed in, Haiku's needless flags fell from 14.6% to 2
 
 - **Test bug:** some wrong settings swapped USD and MXN on screens showing only `$`, which nothing on screen can contradict. Wrong settings are now only chosen where the screen can contradict them.
 - **Real bug in my instruction:** "a bare `$` means the account's currency" told Haiku that `$` means EUR, and it copied two wrong settings silently. Fixed by rewording, plus `currency_symbol` (as printed) in the schema and a `currency_vs_symbol` validator, so the check doesn't depend on the model. After the fix: all 8 wrong settings caught, 0% silent errors, 98.3% exact.
+
+### 7. Hardening the agent: dry run and real-screenshot trials
+
+**Dry run, no API calls:** replaying Claude's recorded answers through the MCP tools (with a client that fails on any network call) found two bugs. A wrong-account screenshot was approved unflagged — the name check needs the app's name, which the models left empty on 7 to 17 of 60 hard screenshots, usually because a notification covered the header; `holdings_replaced` now catches it from the content. And an empty list reached Claude as no result at all (MCP 2.x sends a list as one block per item), so the tools now return objects.
+
+**Trials on real screenshots** (5 screenshots, 4 accounts, from Claude Code; in one run I checked every saved number against the phone and all matched). Real apps broke assumptions the synthetic set never tested:
+- The top half of a holdings list too long for one screen was read as complete, with no total to disprove it — a silent error. Scrolled screenshots of one account are now one import, merged in code; each reports whether its completeness could be checked against a total, and the model's "cut off" is unreliable on scrolled lists, so when no total can verify a list, approving it now requires the user's explicit "these are all my holdings."
+- One ticker listed twice ("USDC" and "USDC in Vaults") was a false duplicate: rows within an account are now keyed by ticker **and** name, holdings across accounts still by ticker.
+- Holdings with no total were dropped from the portfolio total (now reported as a floor), and accounts without a total and coins without a value were skipped (now included, coins shown by quantity).
+- Still open: apps that show quantity and unit price but not the value — the value is left empty rather than computed.
 
 ### Bugs found by reading failures (each has a regression test)
 
